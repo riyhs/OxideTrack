@@ -98,6 +98,12 @@ fn render_html(r: &Report) -> String {
         .map(|t| t.to_string())
         .collect::<Vec<_>>()
         .join(",");
+    let costs_js = r
+        .daily_costs
+        .iter()
+        .map(|c| format!("{:.6}", c))
+        .collect::<Vec<_>>()
+        .join(",");
 
     format!(
         r#"<!DOCTYPE html>
@@ -157,6 +163,13 @@ fn render_html(r: &Report) -> String {
   </div>
 
   <div class="section">
+    <h2>Daily Cost</h2>
+    <div class="chart-wrap">
+      <canvas id="costChart"></canvas>
+    </div>
+  </div>
+
+  <div class="section">
     <h2>By Model</h2>
     <table>
       <thead><tr><th>Model</th><th>Provider</th><th>Total</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead>
@@ -204,6 +217,29 @@ fn render_html(r: &Report) -> String {
         }}
       }}
     }});
+    new Chart(document.getElementById('costChart'), {{
+      type: 'bar',
+      data: {{
+        labels: [{labels_js}],
+        datasets: [{{
+          label: 'Cost (USD)',
+          data: [{costs_js}],
+          backgroundColor: 'rgba(250,204,21,0.6)',
+          borderColor: 'rgba(250,204,21,1)',
+          borderWidth: 1,
+          borderRadius: 3,
+        }}]
+      }},
+      options: {{
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {{ legend: {{ display: false }} }},
+        scales: {{
+          x: {{ ticks: {{ color: '#64748b' }}, grid: {{ color: '#1e2130' }} }},
+          y: {{ ticks: {{ color: '#64748b', callback: (v) => '$' + v.toFixed(4) }}, grid: {{ color: '#1e2130' }} }},
+        }}
+      }}
+    }});
   </script>
 </body>
 </html>"#,
@@ -219,6 +255,7 @@ fn render_html(r: &Report) -> String {
         project_rows = project_rows,
         labels_js = labels_js,
         tokens_js = tokens_js,
+        costs_js = costs_js,
     )
 }
 

@@ -40,6 +40,8 @@ enum Commands {
         /// Path to an OpenCode or Zed SQLite database
         path: PathBuf,
     },
+    /// Recalculate costs for all stored records using current pricing config
+    Recalc,
 }
 
 #[tokio::main]
@@ -55,7 +57,7 @@ async fn main() -> Result<()> {
     match cli.command.unwrap_or(Commands::Dashboard) {
         Commands::Sync => {
             println!("Syncing from all configured sources...");
-            let count = sync::sync_all(&cfg, &db).await?;
+            let count = sync::sync_all(&cfg, &db)?;
             println!("Done. {} new records.", count);
         }
         Commands::Export { output, days } => {
@@ -68,6 +70,11 @@ async fn main() -> Result<()> {
         }
         Commands::Inspect { path } => {
             sync::inspect_schema(&path)?;
+        }
+        Commands::Recalc => {
+            println!("Recalculating costs for all records...");
+            let updated = db.recalculate_costs(&cfg)?;
+            println!("Done. {} records updated.", updated);
         }
     }
 

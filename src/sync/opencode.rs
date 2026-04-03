@@ -217,11 +217,10 @@ fn read_alternate_schema(
          ORDER BY m.created_at ASC",
     )?;
 
-    map_rows(conn, &mut stmt, since, cfg, &builder)
+    map_rows(&mut stmt, since, cfg, &builder)
 }
 
 fn map_rows(
-    _conn: &Connection,
     stmt: &mut rusqlite::Statement,
     since: &str,
     cfg: &Config,

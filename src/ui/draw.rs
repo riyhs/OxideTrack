@@ -45,7 +45,10 @@ fn draw_title(frame: &mut Frame, _app: &App, area: Rect) {
     let title = Paragraph::new(Line::from(vec![
         Span::styled(" 🦀 OxideTrack", Style::default().fg(C_ACCENT).bold()),
         Span::styled(
-            "  v0.1.0  |  OpenCode · Zed · Copilot",
+            format!(
+                "  v{}  |  OpenCode · Zed · Copilot",
+                env!("CARGO_PKG_VERSION")
+            ),
             Style::default().fg(C_DIM),
         ),
     ]));

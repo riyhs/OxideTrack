@@ -8,8 +8,8 @@
 //! Run `oxtrack inspect <path>` to see the exact schema. The tables of interest are
 //! typically `language_model_usages` or similar.
 //!
-//! This adapter is scaffolded and ready; fill in the SQL once you have
-//! confirmed the schema with `oxtrack inspect`.
+//! Zed also stores thread data in a separate `threads.db` which may contain
+//! project folder paths. We attempt to extract project context from there.
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -54,14 +54,24 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
                 ))
             })?;
 
+            // Try to load project context from Zed's threads.db
+            let project_ctx = load_zed_project_context();
+
             for row in rows.filter_map(|r| r.ok()) {
                 let (id, raw_provider, model, input, output, ts) = row;
                 let provider = normalise_provider(&raw_provider);
                 let cost = cfg.calc_cost(&model, input, output);
+
+                // Try to find a project from threads.db context
+                let project = project_ctx.as_ref().and_then(|ctx| {
+                    // Use the most recently active project as fallback
+                    ctx.last().and_then(|folder| cfg.resolve_project(folder))
+                });
+
                 records.push(builder.build(
                     provider,
                     &model,
-                    None, // Zed doesn't expose cwd per-completion easily
+                    project,
                     input,
                     output,
                     cost,
@@ -83,6 +93,48 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let inserted = db.insert_records(&records)?;
     db.update_sync_state("zed")?;
     Ok(inserted)
+}
+
+/// Try to load project folder paths from Zed's threads.db.
+/// Returns a list of folder paths from recent threads.
+fn load_zed_project_context() -> Option<Vec<String>> {
+    let threads_db = locate_threads_db()?;
+    let conn = Connection::open(&threads_db).ok()?;
+
+    // Try to get folder_paths from threads table
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT folder_paths FROM threads
+             WHERE folder_paths IS NOT NULL AND folder_paths != ''
+             ORDER BY updated_at DESC
+             LIMIT 10",
+        )
+        .ok()?;
+
+    let paths: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .ok()?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths)
+    }
+}
+
+/// Find Zed's threads.db file.
+fn locate_threads_db() -> Option<std::path::PathBuf> {
+    let base = if cfg!(target_os = "windows") {
+        dirs::data_local_dir().map(|d| d.join("Zed").join("threads").join("threads.db"))
+    } else if cfg!(target_os = "macos") {
+        dirs::data_dir().map(|d| d.join("Zed").join("threads").join("threads.db"))
+    } else {
+        dirs::data_dir().map(|d| d.join("zed").join("threads").join("threads.db"))
+    };
+
+    base.filter(|p| p.exists())
 }
 
 fn locate_db(cfg: &Config) -> Result<std::path::PathBuf> {

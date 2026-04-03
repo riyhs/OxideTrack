@@ -81,11 +81,7 @@ async fn event_loop(
     Ok(())
 }
 
-async fn handle_key(
-    app: &mut App,
-    key: KeyEvent,
-    db: Arc<Mutex<Database>>,
-) -> Result<()> {
+async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> Result<()> {
     // Ctrl-C always quits
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.should_quit = true;
@@ -99,15 +95,30 @@ async fn handle_key(
         // Tab navigation
         KeyCode::Tab | KeyCode::Right => app.next_tab(),
         KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
-        KeyCode::Char('1') => { app.selected_tab = 0; app.table_state.select(Some(0)); }
-        KeyCode::Char('2') => { app.selected_tab = 1; app.table_state.select(Some(0)); }
-        KeyCode::Char('3') => { app.selected_tab = 2; app.table_state.select(Some(0)); }
-        KeyCode::Char('4') => { app.selected_tab = 3; app.table_state.select(Some(0)); }
-        KeyCode::Char('5') => { app.selected_tab = 4; app.table_state.select(Some(0)); }
+        KeyCode::Char('1') => {
+            app.selected_tab = 0;
+            app.table_state.select(Some(0));
+        }
+        KeyCode::Char('2') => {
+            app.selected_tab = 1;
+            app.table_state.select(Some(0));
+        }
+        KeyCode::Char('3') => {
+            app.selected_tab = 2;
+            app.table_state.select(Some(0));
+        }
+        KeyCode::Char('4') => {
+            app.selected_tab = 3;
+            app.table_state.select(Some(0));
+        }
+        KeyCode::Char('5') => {
+            app.selected_tab = 4;
+            app.table_state.select(Some(0));
+        }
 
         // Table row navigation
         KeyCode::Down | KeyCode::Char('j') => app.table_next(),
-        KeyCode::Up   | KeyCode::Char('k') => app.table_prev(),
+        KeyCode::Up | KeyCode::Char('k') => app.table_prev(),
 
         // Time-range cycling (for tabs 1-4)
         KeyCode::Char(']') | KeyCode::Char('+') => {
@@ -123,14 +134,13 @@ async fn handle_key(
 
         // Sync
         KeyCode::Char('s') => {
-            app.status = "Syncing…".into();
+            app.status = "Syncing...".into();
             let cfg = app.config.clone();
             let db_arc = Arc::clone(&db);
             // Run sync in a blocking thread so the UI stays responsive
             let result = tokio::task::spawn_blocking(move || {
                 let db = db_arc.lock().unwrap();
-                // We need an async sync; for the blocking wrapper use a local runtime
-                tokio::runtime::Handle::current().block_on(crate::sync::sync_all(&cfg, &db))
+                crate::sync::sync_all(&cfg, &db)
             })
             .await;
 

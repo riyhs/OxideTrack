@@ -1,3 +1,4 @@
+pub mod copilot;
 pub mod opencode;
 pub mod zed;
 
@@ -9,7 +10,7 @@ use crate::config::Config;
 use crate::db::{Database, UsageRecord};
 
 /// Run all enabled source syncs and return total new records inserted.
-pub async fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
+pub fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
     let mut total = 0usize;
 
     if cfg.sources.opencode {
@@ -25,8 +26,9 @@ pub async fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
     }
 
     if cfg.sources.copilot {
-        // Copilot sync not yet implemented; silently skip in sync_all.
-        // The CLI `sync` command reports this separately.
+        if let Ok(n) = copilot::sync(cfg, db) {
+            total += n;
+        }
     }
 
     Ok(total)
@@ -47,8 +49,7 @@ pub fn inspect_schema(path: &Path) -> Result<()> {
 
     for table in &tables {
         println!("TABLE: {}", table);
-        let mut col_stmt =
-            conn.prepare(&format!("PRAGMA table_info(\"{}\")", table))?;
+        let mut col_stmt = conn.prepare(&format!("PRAGMA table_info(\"{}\")", table))?;
         let cols = col_stmt.query_map([], |row| {
             Ok(format!(
                 "  {} {} {}",
@@ -76,6 +77,79 @@ pub fn inspect_schema(path: &Path) -> Result<()> {
                     println!("  ROW: {}", cells.join(" | "));
                 }
             }
+
+            #[cfg(test)]
+            mod tests {
+                use super::*;
+
+                #[test]
+                fn test_normalise_provider_anthropic() {
+                    assert_eq!(normalise_provider("Anthropic"), "anthropic");
+                    assert_eq!(normalise_provider("claude-sonnet-4"), "anthropic");
+                    assert_eq!(normalise_provider("CLAUDE"), "anthropic");
+                }
+
+                #[test]
+                fn test_normalise_provider_openai() {
+                    assert_eq!(normalise_provider("OpenAI"), "openai");
+                    assert_eq!(normalise_provider("gpt-4o"), "openai");
+                    assert_eq!(normalise_provider("o1"), "openai");
+                    assert_eq!(normalise_provider("o1-mini"), "openai");
+                    assert_eq!(normalise_provider("o3-mini"), "openai");
+                    assert_eq!(normalise_provider("o4-mini"), "openai");
+                }
+
+                #[test]
+                fn test_normalise_provider_no_false_positive_o1() {
+                    // "solo1" should NOT match as openai
+                    let result = normalise_provider("solo1-model");
+                    assert_ne!(result, "openai");
+                }
+
+                #[test]
+                fn test_normalise_provider_google() {
+                    assert_eq!(normalise_provider("Google"), "google");
+                    assert_eq!(normalise_provider("gemini-1.5-pro"), "google");
+                }
+
+                #[test]
+                fn test_normalise_provider_others() {
+                    assert_eq!(normalise_provider("ollama"), "ollama");
+                    assert_eq!(normalise_provider("Groq"), "groq");
+                    assert_eq!(normalise_provider("deepseek-chat"), "deepseek");
+                    assert_eq!(normalise_provider("mistral-large"), "mistral");
+                }
+
+                #[test]
+                fn test_normalise_provider_passthrough() {
+                    assert_eq!(
+                        normalise_provider("some-custom-provider"),
+                        "some-custom-provider"
+                    );
+                }
+
+                #[test]
+                fn test_record_builder() {
+                    let builder = RecordBuilder { source: "test" };
+                    let record = builder.build(
+                        "anthropic",
+                        "claude-3",
+                        Some("MyProject".into()),
+                        100,
+                        200,
+                        0.5,
+                        "test:123",
+                        "2025-01-01T00:00:00Z",
+                    );
+                    assert_eq!(record.source, "test");
+                    assert_eq!(record.provider, "anthropic");
+                    assert_eq!(record.model, "claude-3");
+                    assert_eq!(record.project, Some("MyProject".to_string()));
+                    assert_eq!(record.input_tokens, 100);
+                    assert_eq!(record.output_tokens, 200);
+                    assert_eq!(record.session_id, Some("test:123".to_string()));
+                }
+            }
         }
         println!();
     }
@@ -89,7 +163,13 @@ pub fn normalise_provider(raw: &str) -> String {
     let r = raw.to_lowercase();
     if r.contains("anthropic") || r.contains("claude") {
         "anthropic".into()
-    } else if r.contains("openai") || r.contains("gpt") || r.contains("o1") {
+    } else if r.contains("openai")
+        || r.contains("gpt")
+        || r == "o1"
+        || r.starts_with("o1-")
+        || r.starts_with("o3")
+        || r.starts_with("o4")
+    {
         "openai".into()
     } else if r.contains("google") || r.contains("gemini") {
         "google".into()
@@ -97,6 +177,10 @@ pub fn normalise_provider(raw: &str) -> String {
         "ollama".into()
     } else if r.contains("groq") {
         "groq".into()
+    } else if r.contains("deepseek") {
+        "deepseek".into()
+    } else if r.contains("mistral") {
+        "mistral".into()
     } else {
         r
     }
@@ -108,6 +192,7 @@ pub struct RecordBuilder {
 }
 
 impl RecordBuilder {
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &self,
         provider: impl Into<String>,

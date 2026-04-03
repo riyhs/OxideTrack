@@ -26,12 +26,14 @@ pub struct Config {
 pub struct SourcesConfig {
     pub opencode: bool,
     pub zed: bool,
-    /// VS Code Copilot via GitHub API (requires GITHUB_TOKEN env var + org plan)
+    /// VS Code Copilot Chat sessions (parses chat JSON files, estimates tokens)
     pub copilot: bool,
     /// Custom OpenCode DB path override (auto-discovered if None)
     pub opencode_db: Option<PathBuf>,
     /// Custom Zed DB path override
     pub zed_db: Option<PathBuf>,
+    /// Custom Copilot chat sessions directory override
+    pub copilot_db: Option<PathBuf>,
 }
 
 impl Default for SourcesConfig {
@@ -42,6 +44,7 @@ impl Default for SourcesConfig {
             copilot: false,
             opencode_db: None,
             zed_db: None,
+            copilot_db: None,
         }
     }
 }
@@ -49,21 +52,36 @@ impl Default for SourcesConfig {
 fn default_pricing() -> HashMap<String, [f64; 2]> {
     let mut m = HashMap::new();
     // Anthropic (per 1M tokens: input, output)
+    m.insert("claude-opus-4".into(), [15.0, 75.0]);
+    m.insert("claude-sonnet-4".into(), [3.0, 15.0]);
     m.insert("claude-opus-4-5".into(), [15.0, 75.0]);
     m.insert("claude-sonnet-4-5".into(), [3.0, 15.0]);
     m.insert("claude-haiku-4-5".into(), [0.8, 4.0]);
-    m.insert("claude-3-5-sonnet-20241022".into(), [3.0, 15.0]);
-    m.insert("claude-3-5-haiku-20241022".into(), [0.8, 4.0]);
-    m.insert("claude-3-opus-20240229".into(), [15.0, 75.0]);
+    m.insert("claude-3-5-sonnet".into(), [3.0, 15.0]);
+    m.insert("claude-3-5-haiku".into(), [0.8, 4.0]);
+    m.insert("claude-3-opus".into(), [15.0, 75.0]);
+    m.insert("claude-3-haiku".into(), [0.25, 1.25]);
     // OpenAI
+    m.insert("gpt-4.1".into(), [2.0, 8.0]);
+    m.insert("gpt-4.1-mini".into(), [0.4, 1.6]);
+    m.insert("gpt-4.1-nano".into(), [0.1, 0.4]);
     m.insert("gpt-4o".into(), [2.5, 10.0]);
     m.insert("gpt-4o-mini".into(), [0.15, 0.6]);
     m.insert("gpt-4-turbo".into(), [10.0, 30.0]);
     m.insert("o1".into(), [15.0, 60.0]);
     m.insert("o1-mini".into(), [3.0, 12.0]);
+    m.insert("o3".into(), [10.0, 40.0]);
+    m.insert("o3-mini".into(), [1.1, 4.4]);
+    m.insert("o4-mini".into(), [1.1, 4.4]);
     // Google
+    m.insert("gemini-2.5-pro".into(), [1.25, 10.0]);
+    m.insert("gemini-2.5-flash".into(), [0.15, 0.6]);
+    m.insert("gemini-2.0-flash".into(), [0.1, 0.4]);
     m.insert("gemini-1.5-pro".into(), [1.25, 5.0]);
     m.insert("gemini-1.5-flash".into(), [0.075, 0.3]);
+    // DeepSeek
+    m.insert("deepseek-chat".into(), [0.27, 1.1]);
+    m.insert("deepseek-reasoner".into(), [0.55, 2.19]);
     m
 }
 
@@ -110,17 +128,112 @@ impl Config {
     }
 
     /// Infer project name from a working-directory path.
-    /// Walks the `projects` map and returns the longest matching prefix.
+    /// First checks the `projects` map for the longest matching prefix.
+    /// Falls back to the last directory component of the path (auto-detection).
     pub fn resolve_project(&self, working_dir: &str) -> Option<String> {
+        // 1. Try explicit config mapping (longest prefix match)
         let mut best: Option<(&str, &str)> = None;
         for (prefix, name) in &self.projects {
-            if working_dir.starts_with(prefix.as_str()) {
-                if best.is_none() || prefix.len() > best.unwrap().0.len() {
-                    best = Some((prefix.as_str(), name.as_str()));
-                }
+            // Case-insensitive prefix matching on Windows
+            let wd = if cfg!(windows) {
+                working_dir.to_lowercase()
+            } else {
+                working_dir.to_string()
+            };
+            let pfx = if cfg!(windows) {
+                prefix.to_lowercase()
+            } else {
+                prefix.clone()
+            };
+            if wd.starts_with(&pfx) && (best.is_none() || prefix.len() > best.unwrap().0.len()) {
+                best = Some((prefix.as_str(), name.as_str()));
             }
         }
-        best.map(|(_, name)| name.to_string())
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            fn test_config() -> Config {
+                let mut cfg = Config::default();
+                cfg.projects
+                    .insert("/home/user/dev/my-saas".into(), "My SaaS".into());
+                cfg.projects
+                    .insert("/home/user/dev/api".into(), "API".into());
+                cfg.projects
+                    .insert("/home/user/dev/api/services".into(), "API Services".into());
+                cfg
+            }
+
+            #[test]
+            fn test_resolve_project_exact_prefix() {
+                let cfg = test_config();
+                let result = cfg.resolve_project("/home/user/dev/my-saas/src/main.rs");
+                assert_eq!(result, Some("My SaaS".to_string()));
+            }
+
+            #[test]
+            fn test_resolve_project_longest_prefix() {
+                let cfg = test_config();
+                // Should match "API Services" (longer prefix), not "API"
+                let result = cfg.resolve_project("/home/user/dev/api/services/auth");
+                assert_eq!(result, Some("API Services".to_string()));
+            }
+
+            #[test]
+            fn test_resolve_project_auto_detect_from_folder() {
+                let cfg = Config::default(); // no project mappings
+                let result = cfg.resolve_project("/home/user/dev/my-cool-project");
+                assert_eq!(result, Some("my-cool-project".to_string()));
+            }
+
+            #[test]
+            fn test_calc_cost_exact_match() {
+                let cfg = Config::default();
+                // claude-sonnet-4 is in the pricing map at [3.0, 15.0]
+                let cost = cfg.calc_cost("claude-sonnet-4", 1_000_000, 1_000_000);
+                assert!((cost - 18.0).abs() < 0.01); // 3.0 + 15.0
+            }
+
+            #[test]
+            fn test_calc_cost_prefix_match() {
+                let cfg = Config::default();
+                // "claude-sonnet-4-5-20251001" should match "claude-sonnet-4-5" prefix
+                let cost = cfg.calc_cost("claude-sonnet-4-5-20251001", 1_000_000, 0);
+                assert!(cost > 0.0, "Prefix match should find pricing");
+            }
+
+            #[test]
+            fn test_calc_cost_unknown_model() {
+                let cfg = Config::default();
+                let cost = cfg.calc_cost("unknown-model-xyz", 1_000_000, 1_000_000);
+                assert_eq!(cost, 0.0);
+            }
+
+            #[test]
+            fn test_calc_cost_zero_tokens() {
+                let cfg = Config::default();
+                let cost = cfg.calc_cost("gpt-4o", 0, 0);
+                assert_eq!(cost, 0.0);
+            }
+
+            #[test]
+            fn test_default_sources() {
+                let sources = SourcesConfig::default();
+                assert!(sources.opencode);
+                assert!(!sources.zed);
+                assert!(!sources.copilot);
+            }
+        }
+        if let Some((_, name)) = best {
+            return Some(name.to_string());
+        }
+
+        // 2. Auto-detect from last directory component
+        let path = Path::new(working_dir);
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_string())
     }
 
     /// Calculate cost in USD for a given model and token counts.

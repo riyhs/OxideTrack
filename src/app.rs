@@ -13,7 +13,6 @@ pub const TABS: &[&str] = &[
 /// Time-range presets shown on the Dashboard stat cards
 pub struct StatCard {
     pub label: &'static str,
-    pub days: i64,
     pub summary: UsageSummary,
 }
 
@@ -77,27 +76,22 @@ impl App {
         self.cards = vec![
             StatCard {
                 label: "Today",
-                days: 1,
                 summary: db.summary(1).unwrap_or_default(),
             },
             StatCard {
                 label: "7 Days",
-                days: 7,
                 summary: db.summary(7).unwrap_or_default(),
             },
             StatCard {
                 label: "30 Days",
-                days: 30,
                 summary: db.summary(30).unwrap_or_default(),
             },
             StatCard {
                 label: "90 Days",
-                days: 90,
                 summary: db.summary(90).unwrap_or_default(),
             },
             StatCard {
                 label: "1 Year",
-                days: 365,
                 summary: db.summary(365).unwrap_or_default(),
             },
         ];
@@ -197,5 +191,46 @@ pub fn fmt_cost(c: f64) -> String {
         format!("${:.4}", c)
     } else {
         format!("${:.2}", c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fmt_tokens_small() {
+        assert_eq!(fmt_tokens(0), "0");
+        assert_eq!(fmt_tokens(999), "999");
+    }
+
+    #[test]
+    fn test_fmt_tokens_thousands() {
+        assert_eq!(fmt_tokens(1_000), "1.0k");
+        assert_eq!(fmt_tokens(12_345), "12.3k");
+    }
+
+    #[test]
+    fn test_fmt_tokens_millions() {
+        assert_eq!(fmt_tokens(1_000_000), "1.0M");
+        assert_eq!(fmt_tokens(2_500_000), "2.5M");
+    }
+
+    #[test]
+    fn test_fmt_cost_zero() {
+        assert_eq!(fmt_cost(0.0), "$0.00");
+        assert_eq!(fmt_cost(0.0005), "$0.00");
+    }
+
+    #[test]
+    fn test_fmt_cost_small() {
+        assert_eq!(fmt_cost(0.001), "$0.0010");
+        assert_eq!(fmt_cost(0.1234), "$0.1234");
+    }
+
+    #[test]
+    fn test_fmt_cost_large() {
+        assert_eq!(fmt_cost(1.5), "$1.50");
+        assert_eq!(fmt_cost(42.99), "$42.99");
     }
 }

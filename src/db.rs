@@ -2,14 +2,14 @@ use anyhow::Result;
 use chrono::{Duration, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::Path;
 
 // ─── Domain types ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageRecord {
-    pub source: String,      // "opencode" | "zed" | "copilot"
-    pub provider: String,    // "anthropic" | "openai" | "google" | "ollama"
+    pub source: String,   // "opencode" | "zed" | "copilot"
+    pub provider: String, // "anthropic" | "openai" | "google" | "ollama"
     pub model: String,
     pub project: Option<String>,
     pub input_tokens: i64,
@@ -76,7 +76,7 @@ pub struct Database {
 }
 
 impl Database {
-    pub fn open(path: &PathBuf) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let db = Database { conn };
@@ -85,7 +85,8 @@ impl Database {
     }
 
     fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch("
+        self.conn.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS usage_records (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 source       TEXT    NOT NULL,
@@ -111,7 +112,8 @@ impl Database {
                 source    TEXT PRIMARY KEY,
                 last_sync TEXT NOT NULL
             );
-        ")?;
+        ",
+        )?;
         Ok(())
     }
 
@@ -119,7 +121,12 @@ impl Database {
 
     /// Inserts records, skipping any that already exist (by session_id uniqueness).
     /// Returns how many were actually inserted.
+    /// Uses a transaction for performance (avoids per-row auto-commit).
     pub fn insert_records(&self, records: &[UsageRecord]) -> Result<usize> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        self.conn.execute_batch("BEGIN")?;
         let mut inserted = 0usize;
         for r in records {
             let n = self.conn.execute(
@@ -141,7 +148,63 @@ impl Database {
             )?;
             inserted += n;
         }
+        self.conn.execute_batch("COMMIT")?;
         Ok(inserted)
+    }
+
+    /// Recalculate costs for all records using the current pricing config.
+    /// Returns how many records were updated.
+    pub fn recalculate_costs(&self, cfg: &crate::config::Config) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, model, input_tokens, output_tokens FROM usage_records")?;
+        let rows: Vec<(i64, String, i64, i64)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        self.conn.execute_batch("BEGIN")?;
+        let mut updated = 0usize;
+        for (id, model, input, output) in &rows {
+            let cost = cfg.calc_cost(model, *input, *output);
+            let n = self.conn.execute(
+                "UPDATE usage_records SET cost_usd = ?1 WHERE id = ?2",
+                params![cost, id],
+            )?;
+            updated += n;
+        }
+        self.conn.execute_batch("COMMIT")?;
+        Ok(updated)
+    }
+
+    /// Re-resolve project names for records that have NULL or 'Unknown' project
+    /// but have a session_id we can use to look up the working directory from
+    /// the source DB. This is called after config project mappings change.
+    /// For records already in the DB, we update based on session_id prefix matching.
+    #[allow(dead_code)]
+    pub fn reindex_projects_from_source(
+        &self,
+        cfg: &crate::config::Config,
+        source: &str,
+        cwd_map: &[(String, String)], // (session_id, cwd)
+    ) -> Result<usize> {
+        self.conn.execute_batch("BEGIN")?;
+        let mut updated = 0usize;
+        for (session_id, cwd) in cwd_map {
+            if let Some(project) = cfg.resolve_project(cwd) {
+                let n = self.conn.execute(
+                    "UPDATE usage_records SET project = ?1
+                     WHERE session_id = ?2 AND source = ?3
+                     AND (project IS NULL OR project = '')",
+                    params![project, session_id, source],
+                )?;
+                updated += n;
+            }
+        }
+        self.conn.execute_batch("COMMIT")?;
+        Ok(updated)
     }
 
     pub fn update_sync_state(&self, source: &str) -> Result<()> {
@@ -172,25 +235,27 @@ impl Database {
 
     pub fn summary(&self, days: i64) -> Result<UsageSummary> {
         let since = Self::since(days);
-        self.conn.query_row(
-            "SELECT
+        self.conn
+            .query_row(
+                "SELECT
                 COALESCE(SUM(input_tokens + output_tokens), 0),
                 COALESCE(SUM(input_tokens), 0),
                 COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(cost_usd), 0.0),
                 COUNT(*)
              FROM usage_records WHERE recorded_at >= ?1",
-            params![since],
-            |row| {
-                Ok(UsageSummary {
-                    total_tokens: row.get(0)?,
-                    input_tokens: row.get(1)?,
-                    output_tokens: row.get(2)?,
-                    cost_usd: row.get(3)?,
-                    request_count: row.get(4)?,
-                })
-            },
-        ).map_err(Into::into)
+                params![since],
+                |row| {
+                    Ok(UsageSummary {
+                        total_tokens: row.get(0)?,
+                        input_tokens: row.get(1)?,
+                        output_tokens: row.get(2)?,
+                        cost_usd: row.get(3)?,
+                        request_count: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(Into::into)
     }
 
     pub fn by_model(&self, days: i64) -> Result<Vec<ModelRow>> {
@@ -218,7 +283,15 @@ impl Database {
                 request_count: row.get(6)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed model row: {}", e);
+                    None
+                }
+            })
+            .collect())
     }
 
     pub fn by_provider(&self, days: i64) -> Result<Vec<ProviderRow>> {
@@ -241,7 +314,15 @@ impl Database {
                 request_count: row.get(3)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed provider row: {}", e);
+                    None
+                }
+            })
+            .collect())
     }
 
     pub fn by_project(&self, days: i64) -> Result<Vec<ProjectRow>> {
@@ -264,7 +345,15 @@ impl Database {
                 request_count: row.get(3)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed project row: {}", e);
+                    None
+                }
+            })
+            .collect())
     }
 
     pub fn daily_usage(&self, days: i64) -> Result<Vec<DailyUsage>> {
@@ -285,7 +374,15 @@ impl Database {
                 cost_usd: row.get(2)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed daily row: {}", e);
+                    None
+                }
+            })
+            .collect())
     }
 
     pub fn by_source(&self, days: i64) -> Result<Vec<SourceRow>> {
@@ -306,6 +403,128 @@ impl Database {
                 cost_usd: row.get(2)?,
             })
         })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed source row: {}", e);
+                    None
+                }
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Database {
+        let conn = Connection::open_in_memory().expect("in-memory SQLite");
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+            .unwrap();
+        let db = Database { conn };
+        db.migrate().unwrap();
+        db
+    }
+
+    fn sample_record(session_id: &str, model: &str, input: i64, output: i64) -> UsageRecord {
+        UsageRecord {
+            source: "test".to_string(),
+            provider: "anthropic".to_string(),
+            model: model.to_string(),
+            project: Some("TestProject".to_string()),
+            input_tokens: input,
+            output_tokens: output,
+            cost_usd: 0.05,
+            session_id: Some(session_id.to_string()),
+            recorded_at: chrono::Utc::now().to_rfc3339(),
+        }
+    }
+
+    #[test]
+    fn test_insert_and_query() {
+        let db = test_db();
+        let records = vec![
+            sample_record("s1", "claude-sonnet-4", 100, 200),
+            sample_record("s2", "gpt-4o", 300, 400),
+        ];
+        let inserted = db.insert_records(&records).unwrap();
+        assert_eq!(inserted, 2);
+
+        let summary = db.summary(365).unwrap();
+        assert_eq!(summary.request_count, 2);
+        assert_eq!(summary.total_tokens, 1000); // 100+200+300+400
+    }
+
+    #[test]
+    fn test_dedup_by_session_id() {
+        let db = test_db();
+        let record = sample_record("same-id", "claude-sonnet-4", 100, 200);
+        let inserted1 = db.insert_records(&[record.clone()]).unwrap();
+        let inserted2 = db.insert_records(&[record]).unwrap();
+        assert_eq!(inserted1, 1);
+        assert_eq!(inserted2, 0); // duplicate skipped
+    }
+
+    #[test]
+    fn test_insert_empty_slice() {
+        let db = test_db();
+        let inserted = db.insert_records(&[]).unwrap();
+        assert_eq!(inserted, 0);
+    }
+
+    #[test]
+    fn test_by_model_grouping() {
+        let db = test_db();
+        let records = vec![
+            sample_record("s1", "claude-sonnet-4", 100, 200),
+            sample_record("s2", "claude-sonnet-4", 300, 400),
+            sample_record("s3", "gpt-4o", 50, 50),
+        ];
+        db.insert_records(&records).unwrap();
+
+        let models = db.by_model(365).unwrap();
+        assert_eq!(models.len(), 2);
+        // First should be claude-sonnet-4 (higher total)
+        assert_eq!(models[0].model, "claude-sonnet-4");
+        assert_eq!(models[0].total_tokens, 1000);
+        assert_eq!(models[0].request_count, 2);
+    }
+
+    #[test]
+    fn test_sync_state() {
+        let db = test_db();
+        assert!(db.get_last_sync("test").unwrap().is_none());
+        db.update_sync_state("test").unwrap();
+        let sync = db.get_last_sync("test").unwrap();
+        assert!(sync.is_some());
+    }
+
+    #[test]
+    fn test_daily_usage() {
+        let db = test_db();
+        let records = vec![sample_record("s1", "claude-sonnet-4", 100, 200)];
+        db.insert_records(&records).unwrap();
+        let daily = db.daily_usage(365).unwrap();
+        assert!(!daily.is_empty());
+        assert_eq!(daily[0].total_tokens, 300);
+    }
+
+    #[test]
+    fn test_recalculate_costs() {
+        let db = test_db();
+        // Insert with zero cost
+        let mut record = sample_record("s1", "gpt-4o", 1_000_000, 500_000);
+        record.cost_usd = 0.0;
+        db.insert_records(&[record]).unwrap();
+
+        let cfg = crate::config::Config::default();
+        let updated = db.recalculate_costs(&cfg).unwrap();
+        assert_eq!(updated, 1);
+
+        // Verify the cost was updated (gpt-4o: 2.5 input + 10.0 output per 1M)
+        let summary = db.summary(365).unwrap();
+        assert!(summary.cost_usd > 0.0);
     }
 }
