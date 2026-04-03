@@ -1,7 +1,7 @@
 //! OpenCode sync adapter.
 //!
 //! OpenCode stores sessions in a SQLite database (Drizzle ORM).  Run
-//! `tt inspect <path>` to discover the exact schema on your installation.
+//! `oxtrack inspect <path>` to discover the exact schema on your installation.
 //!
 //! Expected DB location (Windows): ~\.local\share\opencode\opencode.db
 //! Expected DB location (Linux):   ~/.local/share/opencode/opencode.db
@@ -27,7 +27,7 @@
 //!
 //! A fallback query for older flat-column schemas is attempted if the Drizzle
 //! query fails.  If your schema still differs, edit the SQL below or re-run
-//! `tt inspect <path>` to see the actual layout.
+//! `oxtrack inspect <path>` to see the actual layout.
 
 use anyhow::{Context, Result};
 use chrono::DateTime;
@@ -39,8 +39,8 @@ use crate::db::Database;
 
 pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let src_path = locate_db(cfg)?;
-    let src =
-        Connection::open(&src_path).with_context(|| format!("Cannot open {}", src_path.display()))?;
+    let src = Connection::open(&src_path)
+        .with_context(|| format!("Cannot open {}", src_path.display()))?;
 
     let last_sync = db.get_last_sync("opencode")?.unwrap_or_default();
 
@@ -56,7 +56,7 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
                         "Could not read OpenCode schema.\n  \
                          Primary error: {:#}\n  \
                          Alternate error: {:#}\n  \
-                         Run `tt inspect {}` to see the actual schema.",
+                         Run `oxtrack inspect {}` to see the actual schema.",
                         e,
                         e2,
                         src_path.display()
@@ -80,7 +80,12 @@ fn locate_db(cfg: &Config) -> Result<std::path::PathBuf> {
         // Windows
         dirs::data_dir().map(|d| d.join("opencode").join("opencode.db")),
         // Linux / macOS
-        dirs::home_dir().map(|h| h.join(".local").join("share").join("opencode").join("opencode.db")),
+        dirs::home_dir().map(|h| {
+            h.join(".local")
+                .join("share")
+                .join("opencode")
+                .join("opencode.db")
+        }),
         // fallback: current dir
         Some(std::path::PathBuf::from("opencode.db")),
     ];
@@ -93,7 +98,7 @@ fn locate_db(cfg: &Config) -> Result<std::path::PathBuf> {
 
     Err(anyhow::anyhow!(
         "OpenCode database not found. Set sources.opencode_db in config.toml \
-         or run `tt inspect <path>` to inspect manually."
+         or run `oxtrack inspect <path>` to inspect manually."
     ))
 }
 
@@ -161,9 +166,7 @@ fn read_standard_schema(
             normalise_provider(&raw_provider)
         };
 
-        let project = cwd
-            .as_deref()
-            .and_then(|p| cfg.resolve_project(p));
+        let project = cwd.as_deref().and_then(|p| cfg.resolve_project(p));
 
         let cost = cfg.calc_cost(&model, input, output);
 
@@ -226,13 +229,13 @@ fn map_rows(
 ) -> Result<Vec<crate::db::UsageRecord>> {
     let rows = stmt.query_map(params![since], |row| {
         Ok((
-            row.get::<_, String>(0)?,  // message id
-            row.get::<_, String>(1)?,  // session_id
-            row.get::<_, String>(2)?,  // model
-            row.get::<_, String>(3)?,  // provider_id
-            row.get::<_, i64>(4)?,     // input_tokens
-            row.get::<_, i64>(5)?,     // output_tokens
-            row.get::<_, String>(6)?,  // created_at
+            row.get::<_, String>(0)?,         // message id
+            row.get::<_, String>(1)?,         // session_id
+            row.get::<_, String>(2)?,         // model
+            row.get::<_, String>(3)?,         // provider_id
+            row.get::<_, i64>(4)?,            // input_tokens
+            row.get::<_, i64>(5)?,            // output_tokens
+            row.get::<_, String>(6)?,         // created_at
             row.get::<_, Option<String>>(7)?, // cwd / path
         ))
     })?;
@@ -248,9 +251,7 @@ fn map_rows(
             normalise_provider(&raw_provider)
         };
 
-        let project = cwd
-            .as_deref()
-            .and_then(|p| cfg.resolve_project(p));
+        let project = cwd.as_deref().and_then(|p| cfg.resolve_project(p));
 
         let cost = cfg.calc_cost(&model, input, output);
 

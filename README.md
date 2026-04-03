@@ -1,4 +1,4 @@
-# 🦀 OxideTrack (`tt`)
+# 🦀 OxideTrack (`oxtrack`)
 
 A lightweight TUI for tracking AI token usage across **OpenCode**, **Zed**, and **VS Code Copilot** on Windows (and Linux/macOS).
 
@@ -25,7 +25,7 @@ A lightweight TUI for tracking AI token usage across **OpenCode**, **Zed**, and 
 - **Cost estimation** using configurable per-model pricing
 - **Project detection** by mapping working-directory prefixes
 - **HTML export** with interactive Chart.js bar chart (print to PDF from browser)
-- **Schema inspector** (`tt inspect <path>`) to adapt to your DB layout
+- **Schema inspector** (`oxtrack inspect <path>`) to adapt to your DB layout
 - Syncs are **incremental** — only new records are imported
 
 ---
@@ -38,13 +38,13 @@ A lightweight TUI for tracking AI token usage across **OpenCode**, **Zed**, and 
 # Clone / copy this directory, then:
 cd oxidetrack
 cargo build --release
-# Binary: target\release\tt.exe
+# Binary: target\release\oxtrack.exe
 ```
 
 Add to PATH or copy to a directory already on PATH:
 
 ```powershell
-Copy-Item target\release\tt.exe "$env:USERPROFILE\.cargo\bin\"
+Copy-Item target\release\oxtrack.exe "$env:USERPROFILE\.cargo\bin\"
 ```
 
 ---
@@ -53,13 +53,13 @@ Copy-Item target\release\tt.exe "$env:USERPROFILE\.cargo\bin\"
 
 ```powershell
 # 1. Sync OpenCode tokens
-tt sync
+oxtrack sync
 
 # 2. Open TUI dashboard
-tt
+oxtrack
 
 # 3. Export 30-day HTML report
-tt export --output report.html --days 30
+oxtrack export --output report.html --days 30
 # Open report.html in browser → File → Print → Save as PDF
 ```
 
@@ -123,7 +123,7 @@ Copilot doesn't expose a local token log. Two options:
 
 1. **GitHub API** (org/enterprise plan required):
    ```
-   GITHUB_TOKEN=ghp_xxx tt sync
+   GITHUB_TOKEN=ghp_xxx oxtrack sync
    ```
    Set `sources.copilot = true` in config — implementation stub is in `src/sync/copilot.rs` (todo).
 
@@ -139,8 +139,8 @@ For individual accounts, request counts via VS Code extension logs are the most 
 If sync fails with a schema error, run:
 
 ```powershell
-tt inspect "%APPDATA%\opencode\opencode.db"
-tt inspect "%APPDATA%\Zed\db\0-stable\1\db"
+oxtrack inspect "%APPDATA%\opencode\opencode.db"
+oxtrack inspect "%APPDATA%\Zed\db\0-stable\1\db"
 ```
 
 This prints all tables and sample rows. Then update the SQL in `src/sync/opencode.rs` or `src/sync/zed.rs` accordingly.

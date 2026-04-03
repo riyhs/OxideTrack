@@ -33,7 +33,7 @@ pub async fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
 }
 
 /// Print the table names and schemas of a SQLite database to stdout.
-/// Use `tt inspect <path>` to discover OpenCode / Zed DB layouts.
+/// Use `oxtrack inspect <path>` to discover OpenCode / Zed DB layouts.
 pub fn inspect_schema(path: &Path) -> Result<()> {
     let conn = Connection::open(path)?;
     println!("=== Schema: {} ===\n", path.display());

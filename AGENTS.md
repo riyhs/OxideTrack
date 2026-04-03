@@ -6,7 +6,7 @@ Read this first, every session. Then `.agents/CONTEXT.md`, then `.agents/lessons
 
 ## Project Overview
 
-**Name:** oxidetrack | **Binary:** `tt` | **Stack:** Rust 2021 + Ratatui + SQLite
+**Name:** oxidetrack | **Binary:** `oxtrack` | **Stack:** Rust 2021 + Ratatui + SQLite
 **Purpose:** TUI that aggregates AI token usage from OpenCode, Zed, and VS Code Copilot
 into a local SQLite database. Displays a Ratatui dashboard with HTML export.
 
@@ -115,7 +115,7 @@ src/
 3. Add `pub mod <source>;` in `sync/mod.rs`
 4. Add `if cfg.sources.<source>` block in `sync_all()`
 5. Add field to `SourcesConfig` in `config.rs` + `Default` impl
-6. Run `tt inspect <path>` to verify schema before writing SQL
+6. Run `oxtrack inspect <path>` to verify schema before writing SQL
 
 ## Adding a New TUI Tab
 
@@ -172,6 +172,6 @@ Update `.agents/CONTEXT.md` with current state, blockers, and decisions.
 
 - No network calls outside `src/sync/`
 - No UI framework other than Ratatui
-- Do not change the binary name from `tt`
+- Do not change the binary name from `oxtrack`
 - Do not store conversation content or file contents in the DB
 - Shell: never use `&&` in PowerShell -- use `;` or separate commands

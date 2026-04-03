@@ -6,7 +6,7 @@ description = "Lightweight TUI for tracking AI token usage across OpenCode, Zed,
 authors = ["Riy"]
 
 [[bin]]
-name = "tt"
+name = "oxtrack"
 path = "src/main.rs"
 
 [dependencies]

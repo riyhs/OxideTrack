@@ -68,7 +68,7 @@
 ## Data Flow: Sync
 
 ```
-tt sync
+oxtrack sync
   │
   ├─► config::Config::load()                   read config.toml
   ├─► db::Database::open(usage.db)             open aggregation DB
@@ -90,7 +90,7 @@ tt sync
 ## Data Flow: TUI
 
 ```
-tt  (or tt dashboard)
+oxtrack  (or oxtrack dashboard)
   │
   ├─► App::new(config, db)        initial DB queries, populate all view data
   └─► ui::run(config, db)

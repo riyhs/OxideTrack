@@ -81,7 +81,7 @@ src/
 
 - No network calls outside `src/sync/`
 - No UI framework other than Ratatui
-- Binary name stays `tt`
+- Binary name stays `oxtrack`
 - Never store conversation content or file contents in DB
 - Never `unwrap()` in production paths
 - Shell: never use `&&` in PowerShell

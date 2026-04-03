@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "tt", about = "AI token usage tracker", long_about = None)]
+#[command(name = "oxtrack", about = "AI token usage tracker", long_about = None)]
 struct Cli {
     /// Path to config file (default: %APPDATA%/oxidetrack/config.toml)
     #[arg(short, long)]

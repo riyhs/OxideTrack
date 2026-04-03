@@ -5,11 +5,11 @@
 //!   Linux:   ~/.local/share/zed/db/0-stable/N/db
 //!   macOS:   ~/Library/Application Support/Zed/db/0-stable/N/db
 //!
-//! Run `tt inspect <path>` to see the exact schema. The tables of interest are
+//! Run `oxtrack inspect <path>` to see the exact schema. The tables of interest are
 //! typically `language_model_usages` or similar.
 //!
 //! This adapter is scaffolded and ready; fill in the SQL once you have
-//! confirmed the schema with `tt inspect`.
+//! confirmed the schema with `oxtrack inspect`.
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -74,7 +74,7 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
             // Schema not recognised — tell the user how to fix it
             return Err(anyhow::anyhow!(
                 "Zed schema not recognised. \
-                 Run `tt inspect {}` and update the SQL in src/sync/zed.rs.",
+                 Run `oxtrack inspect {}` and update the SQL in src/sync/zed.rs.",
                 src_path.display()
             ));
         }

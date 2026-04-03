@@ -5,7 +5,7 @@
 ## Project
 
 **Name:** oxidetrack
-**Binary:** `tt`
+**Binary:** `oxtrack`
 **Stack:** Rust 2021 + Ratatui 0.28 + rusqlite (bundled) + Tokio + Clap 4
 **Purpose:** TUI that aggregates AI token usage from OpenCode, Zed, and VS Code Copilot
 into a local SQLite database. Displays a Ratatui dashboard with HTML export.
