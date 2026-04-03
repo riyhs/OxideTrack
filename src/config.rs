@@ -150,81 +150,6 @@ impl Config {
             }
         }
 
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-
-            fn test_config() -> Config {
-                let mut cfg = Config::default();
-                cfg.projects
-                    .insert("/home/user/dev/my-saas".into(), "My SaaS".into());
-                cfg.projects
-                    .insert("/home/user/dev/api".into(), "API".into());
-                cfg.projects
-                    .insert("/home/user/dev/api/services".into(), "API Services".into());
-                cfg
-            }
-
-            #[test]
-            fn test_resolve_project_exact_prefix() {
-                let cfg = test_config();
-                let result = cfg.resolve_project("/home/user/dev/my-saas/src/main.rs");
-                assert_eq!(result, Some("My SaaS".to_string()));
-            }
-
-            #[test]
-            fn test_resolve_project_longest_prefix() {
-                let cfg = test_config();
-                // Should match "API Services" (longer prefix), not "API"
-                let result = cfg.resolve_project("/home/user/dev/api/services/auth");
-                assert_eq!(result, Some("API Services".to_string()));
-            }
-
-            #[test]
-            fn test_resolve_project_auto_detect_from_folder() {
-                let cfg = Config::default(); // no project mappings
-                let result = cfg.resolve_project("/home/user/dev/my-cool-project");
-                assert_eq!(result, Some("my-cool-project".to_string()));
-            }
-
-            #[test]
-            fn test_calc_cost_exact_match() {
-                let cfg = Config::default();
-                // claude-sonnet-4 is in the pricing map at [3.0, 15.0]
-                let cost = cfg.calc_cost("claude-sonnet-4", 1_000_000, 1_000_000);
-                assert!((cost - 18.0).abs() < 0.01); // 3.0 + 15.0
-            }
-
-            #[test]
-            fn test_calc_cost_prefix_match() {
-                let cfg = Config::default();
-                // "claude-sonnet-4-5-20251001" should match "claude-sonnet-4-5" prefix
-                let cost = cfg.calc_cost("claude-sonnet-4-5-20251001", 1_000_000, 0);
-                assert!(cost > 0.0, "Prefix match should find pricing");
-            }
-
-            #[test]
-            fn test_calc_cost_unknown_model() {
-                let cfg = Config::default();
-                let cost = cfg.calc_cost("unknown-model-xyz", 1_000_000, 1_000_000);
-                assert_eq!(cost, 0.0);
-            }
-
-            #[test]
-            fn test_calc_cost_zero_tokens() {
-                let cfg = Config::default();
-                let cost = cfg.calc_cost("gpt-4o", 0, 0);
-                assert_eq!(cost, 0.0);
-            }
-
-            #[test]
-            fn test_default_sources() {
-                let sources = SourcesConfig::default();
-                assert!(sources.opencode);
-                assert!(!sources.zed);
-                assert!(!sources.copilot);
-            }
-        }
         if let Some((_, name)) = best {
             return Some(name.to_string());
         }
@@ -263,5 +188,81 @@ impl Default for Config {
             pricing: default_pricing(),
             data_dir: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.projects
+            .insert("/home/user/dev/my-saas".into(), "My SaaS".into());
+        cfg.projects
+            .insert("/home/user/dev/api".into(), "API".into());
+        cfg.projects
+            .insert("/home/user/dev/api/services".into(), "API Services".into());
+        cfg
+    }
+
+    #[test]
+    fn test_resolve_project_exact_prefix() {
+        let cfg = test_config();
+        let result = cfg.resolve_project("/home/user/dev/my-saas/src/main.rs");
+        assert_eq!(result, Some("My SaaS".to_string()));
+    }
+
+    #[test]
+    fn test_resolve_project_longest_prefix() {
+        let cfg = test_config();
+        // Should match "API Services" (longer prefix), not "API"
+        let result = cfg.resolve_project("/home/user/dev/api/services/auth");
+        assert_eq!(result, Some("API Services".to_string()));
+    }
+
+    #[test]
+    fn test_resolve_project_auto_detect_from_folder() {
+        let cfg = Config::default(); // no project mappings
+        let result = cfg.resolve_project("/home/user/dev/my-cool-project");
+        assert_eq!(result, Some("my-cool-project".to_string()));
+    }
+
+    #[test]
+    fn test_calc_cost_exact_match() {
+        let cfg = Config::default();
+        // claude-sonnet-4 is in the pricing map at [3.0, 15.0]
+        let cost = cfg.calc_cost("claude-sonnet-4", 1_000_000, 1_000_000);
+        assert!((cost - 18.0).abs() < 0.01); // 3.0 + 15.0
+    }
+
+    #[test]
+    fn test_calc_cost_prefix_match() {
+        let cfg = Config::default();
+        // "claude-sonnet-4-5-20251001" should match "claude-sonnet-4-5" prefix
+        let cost = cfg.calc_cost("claude-sonnet-4-5-20251001", 1_000_000, 0);
+        assert!(cost > 0.0, "Prefix match should find pricing");
+    }
+
+    #[test]
+    fn test_calc_cost_unknown_model() {
+        let cfg = Config::default();
+        let cost = cfg.calc_cost("unknown-model-xyz", 1_000_000, 1_000_000);
+        assert_eq!(cost, 0.0);
+    }
+
+    #[test]
+    fn test_calc_cost_zero_tokens() {
+        let cfg = Config::default();
+        let cost = cfg.calc_cost("gpt-4o", 0, 0);
+        assert_eq!(cost, 0.0);
+    }
+
+    #[test]
+    fn test_default_sources() {
+        let sources = SourcesConfig::default();
+        assert!(sources.opencode);
+        assert!(!sources.zed);
+        assert!(!sources.copilot);
     }
 }

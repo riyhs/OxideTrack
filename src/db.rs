@@ -122,11 +122,23 @@ impl Database {
     /// Inserts records, skipping any that already exist (by session_id uniqueness).
     /// Returns how many were actually inserted.
     /// Uses a transaction for performance (avoids per-row auto-commit).
+    /// Automatically rolls back on error.
     pub fn insert_records(&self, records: &[UsageRecord]) -> Result<usize> {
         if records.is_empty() {
             return Ok(0);
         }
         self.conn.execute_batch("BEGIN")?;
+        let result = self.insert_records_inner(records);
+        match &result {
+            Ok(_) => self.conn.execute_batch("COMMIT")?,
+            Err(_) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+        }
+        result
+    }
+
+    fn insert_records_inner(&self, records: &[UsageRecord]) -> Result<usize> {
         let mut inserted = 0usize;
         for r in records {
             let n = self.conn.execute(
@@ -148,7 +160,6 @@ impl Database {
             )?;
             inserted += n;
         }
-        self.conn.execute_batch("COMMIT")?;
         Ok(inserted)
     }
 
@@ -166,17 +177,25 @@ impl Database {
             .collect();
 
         self.conn.execute_batch("BEGIN")?;
-        let mut updated = 0usize;
-        for (id, model, input, output) in &rows {
-            let cost = cfg.calc_cost(model, *input, *output);
-            let n = self.conn.execute(
-                "UPDATE usage_records SET cost_usd = ?1 WHERE id = ?2",
-                params![cost, id],
-            )?;
-            updated += n;
+        let result = (|| -> Result<usize> {
+            let mut updated = 0usize;
+            for (id, model, input, output) in &rows {
+                let cost = cfg.calc_cost(model, *input, *output);
+                let n = self.conn.execute(
+                    "UPDATE usage_records SET cost_usd = ?1 WHERE id = ?2",
+                    params![cost, id],
+                )?;
+                updated += n;
+            }
+            Ok(updated)
+        })();
+        match &result {
+            Ok(_) => self.conn.execute_batch("COMMIT")?,
+            Err(_) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
         }
-        self.conn.execute_batch("COMMIT")?;
-        Ok(updated)
+        result
     }
 
     /// Re-resolve project names for records that have NULL or 'Unknown' project
@@ -191,20 +210,28 @@ impl Database {
         cwd_map: &[(String, String)], // (session_id, cwd)
     ) -> Result<usize> {
         self.conn.execute_batch("BEGIN")?;
-        let mut updated = 0usize;
-        for (session_id, cwd) in cwd_map {
-            if let Some(project) = cfg.resolve_project(cwd) {
-                let n = self.conn.execute(
-                    "UPDATE usage_records SET project = ?1
-                     WHERE session_id = ?2 AND source = ?3
-                     AND (project IS NULL OR project = '')",
-                    params![project, session_id, source],
-                )?;
-                updated += n;
+        let result = (|| -> Result<usize> {
+            let mut updated = 0usize;
+            for (session_id, cwd) in cwd_map {
+                if let Some(project) = cfg.resolve_project(cwd) {
+                    let n = self.conn.execute(
+                        "UPDATE usage_records SET project = ?1
+                         WHERE session_id = ?2 AND source = ?3
+                         AND (project IS NULL OR project = '')",
+                        params![project, session_id, source],
+                    )?;
+                    updated += n;
+                }
+            }
+            Ok(updated)
+        })();
+        match &result {
+            Ok(_) => self.conn.execute_batch("COMMIT")?,
+            Err(_) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
             }
         }
-        self.conn.execute_batch("COMMIT")?;
-        Ok(updated)
+        result
     }
 
     pub fn update_sync_state(&self, source: &str) -> Result<()> {
@@ -461,8 +488,8 @@ mod tests {
     fn test_dedup_by_session_id() {
         let db = test_db();
         let record = sample_record("same-id", "claude-sonnet-4", 100, 200);
-        let inserted1 = db.insert_records(&[record.clone()]).unwrap();
-        let inserted2 = db.insert_records(&[record]).unwrap();
+        let inserted1 = db.insert_records(std::slice::from_ref(&record)).unwrap();
+        let inserted2 = db.insert_records(std::slice::from_ref(&record)).unwrap();
         assert_eq!(inserted1, 1);
         assert_eq!(inserted2, 0); // duplicate skipped
     }

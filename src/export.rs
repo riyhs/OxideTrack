@@ -89,7 +89,7 @@ fn render_html(r: &Report) -> String {
     let labels_js = r
         .daily_labels
         .iter()
-        .map(|l| format!("\"{}\"", l))
+        .map(|l| format!("\"{}\"", esc_js(l)))
         .collect::<Vec<_>>()
         .join(",");
     let tokens_js = r
@@ -112,7 +112,7 @@ fn render_html(r: &Report) -> String {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Token Usage Report — {generated_at}</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <style>
     :root {{
       --bg: #0f1117; --card: #1a1d27; --border: #2a2d3a;
@@ -264,4 +264,16 @@ fn esc(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Escape a string for safe embedding in a JavaScript string literal.
+fn esc_js(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\'', "\\'")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
 }

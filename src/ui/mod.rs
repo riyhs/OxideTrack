@@ -8,7 +8,7 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io::{self, Stdout};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::app::App;
@@ -16,10 +16,19 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::export;
 
+/// Lock the database mutex, recovering from poison if a sync thread panicked.
+/// A poisoned mutex still contains valid data -- the sync simply didn't finish.
+fn lock_db(db: &Mutex<Database>) -> MutexGuard<'_, Database> {
+    db.lock().unwrap_or_else(|poisoned| {
+        eprintln!("warn: database mutex was poisoned (sync thread panicked); recovering");
+        poisoned.into_inner()
+    })
+}
+
 pub async fn run(config: Config, db: Database) -> Result<()> {
     let db = Arc::new(Mutex::new(db));
     let mut app = {
-        let db = db.lock().unwrap();
+        let db = lock_db(&db);
         App::new(config, &db)
     };
 
@@ -122,12 +131,12 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
 
         // Time-range cycling (for tabs 1-4)
         KeyCode::Char(']') | KeyCode::Char('+') => {
-            let db = db.lock().unwrap();
+            let db = lock_db(&db);
             app.next_range(&db);
             app.status = format!("Range: {}", app.current_range_label());
         }
         KeyCode::Char('[') | KeyCode::Char('-') => {
-            let db = db.lock().unwrap();
+            let db = lock_db(&db);
             app.prev_range(&db);
             app.status = format!("Range: {}", app.current_range_label());
         }
@@ -139,14 +148,14 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             let db_arc = Arc::clone(&db);
             // Run sync in a blocking thread so the UI stays responsive
             let result = tokio::task::spawn_blocking(move || {
-                let db = db_arc.lock().unwrap();
+                let db = lock_db(&db_arc);
                 crate::sync::sync_all(&cfg, &db)
             })
             .await;
 
             match result {
                 Ok(Ok(n)) => {
-                    let db = db.lock().unwrap();
+                    let db = lock_db(&db);
                     app.reload(&db);
                     app.status = format!("Sync complete: {} new records", n);
                     app.needs_clear = true;
@@ -160,7 +169,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         KeyCode::Char('e') => {
             let days = app.current_days();
             let output = std::path::PathBuf::from("report.html");
-            let db = db.lock().unwrap();
+            let db = lock_db(&db);
             match export::build_report(&db, days).and_then(|r| export::write_html(&r, &output)) {
                 Ok(_) => app.status = format!("Exported → {}", output.display()),
                 Err(e) => app.status = format!("Export error: {:#}", e),
