@@ -1,4 +1,4 @@
-# ARCHITECTURE.md — OxideTrack
+# ARCHITECTURE.md -- OxideTrack
 
 ## System Overview
 
@@ -6,9 +6,9 @@
 ┌─────────────────────── Data Sources ────────────────────────────┐
 │                                                                  │
 │  OpenCode                Zed Editor           VS Code Copilot   │
-│  %APPDATA%\opencode\     %APPDATA%\Zed\db\    GitHub API /      │
-│  opencode.db             0-stable\N\db        network proxy     │
-│  (SQLite)                (SQLite)             (future)          │
+│  %APPDATA%\opencode\     %LOCALAPPDATA%\Zed\  %APPDATA%\Code\   │
+│  opencode.db             threads\threads.db   User\workspace-   │
+│  (SQLite)                (SQLite)             Storage\*\chat*.json│
 │                                                                  │
 └───────────┬─────────────────┬──────────────────┬───────────────┘
             │                 │                  │
@@ -17,30 +17,31 @@
 │                                                                  │
 │  src/sync/opencode.rs    src/sync/zed.rs    src/sync/copilot.rs │
 │  ┌────────────────────────────────────────────────────────────┐ │
-│  │  1. Locate source DB (auto-discover or config override)    │ │
-│  │  2. Read rows newer than last_sync timestamp               │ │
+│  │  1. Locate source DB/files (auto-discover or config)       │ │
+│  │  2. Read rows/sessions newer than last_sync timestamp      │ │
 │  │  3. Map to UsageRecord (normalise provider, calc cost)     │ │
 │  │  4. Return Vec<UsageRecord>                                │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
 │  sync::sync_all() calls each enabled adapter, inserts results   │
+│  (fully synchronous -- no async runtime needed)                 │
 └───────────────────────────────┬─────────────────────────────────┘
                                 │ Vec<UsageRecord>
                                 ▼
 ┌─────────────────── Aggregation DB ──────────────────────────────┐
 │                                                                  │
-│  %APPDATA%\oxidetrack\usage.db   (SQLite + WAL mode)         │
+│  %APPDATA%\oxidetrack\usage.db   (SQLite + WAL mode)            │
 │                                                                  │
 │  usage_records                                                   │
 │  ├─ id            INTEGER PK AUTOINCREMENT                       │
 │  ├─ source        TEXT   "opencode" | "zed" | "copilot"          │
-│  ├─ provider      TEXT   "anthropic" | "openai" | …             │
+│  ├─ provider      TEXT   "anthropic" | "openai" | ...            │
 │  ├─ model         TEXT                                           │
-│  ├─ project       TEXT   nullable                                │
+│  ├─ project       TEXT   nullable (auto-detected or config map)  │
 │  ├─ input_tokens  INTEGER                                        │
 │  ├─ output_tokens INTEGER                                        │
 │  ├─ cost_usd      REAL                                           │
-│  ├─ session_id    TEXT   (unique dedup key per source)           │
+│  ├─ session_id    TEXT   (unique dedup key per source)            │
 │  └─ recorded_at   TEXT   RFC 3339                                │
 │                                                                  │
 │  sync_state                                                      │
@@ -54,11 +55,11 @@
                ▼                                 ▼
 ┌────────── TUI Layer ─────────┐  ┌────────── Export ────────────┐
 │                              │  │                              │
-│  src/app.rs   — App state    │  │  src/export.rs               │
-│  src/ui/mod.rs — event loop  │  │  build_report() → Report     │
-│  src/ui/draw.rs — rendering  │  │  write_html() → report.html  │
-│                              │  │  (Chart.js bar chart)        │
-│  Ratatui 0.28 / Crossterm    │  │  Print to PDF from browser   │
+│  src/app.rs   -- App state   │  │  src/export.rs               │
+│  src/ui/mod.rs -- event loop │  │  build_report() -> Report    │
+│  src/ui/draw.rs -- rendering │  │  write_html() -> report.html │
+│                              │  │  (Chart.js 4.4.8 bar charts) │
+│  Ratatui 0.28 / Crossterm    │  │  Token chart + Cost chart    │
 │                              │  │                              │
 └──────────────────────────────┘  └──────────────────────────────┘
 ```
@@ -72,17 +73,23 @@ oxtrack sync
   │
   ├─► config::Config::load()                   read config.toml
   ├─► db::Database::open(usage.db)             open aggregation DB
-  └─► sync::sync_all(cfg, db)
+  └─► sync::sync_all(cfg, db)                  (synchronous -- no async)
         │
         ├─► opencode::sync(cfg, db)
         │     ├─ locate_db()                   auto-discover or use override
         │     ├─ db.get_last_sync("opencode")  incremental: only new rows
-        │     ├─ query source SQLite            read_standard_schema → fallback
-        │     ├─ map rows → UsageRecord[]       normalise provider, calc cost
+        │     ├─ query source SQLite            read_standard_schema -> fallback
+        │     ├─ map rows -> UsageRecord[]      normalise provider, calc cost
         │     ├─ db.insert_records()            UNIQUE INDEX prevents dupes
         │     └─ db.update_sync_state()         record new high-watermark
         │
-        └─► zed::sync(cfg, db)                 same pattern
+        ├─► zed::sync(cfg, db)                 same pattern + project from threads.db
+        │
+        └─► copilot::sync(cfg, db)            parse VS Code chat session JSONs
+              ├─ walk workspaceStorage dirs
+              ├─ read chatSessions/*.json
+              ├─ estimate tokens via chars/4 heuristic (no native token count)
+              └─ extract model/provider from response metadata
 ```
 
 ---
@@ -108,13 +115,13 @@ oxtrack  (or oxtrack dashboard)
               │           ├─ draw_by_project()   Table + TableState
               │           └─ draw_timeline()     two Sparklines
               │
-              └─► key event → handle_key()
-                    ├─ q/Esc        → app.should_quit = true
-                    ├─ Tab/1-5      → app.next_tab()
-                    ├─ ↑↓/jk       → app.table_next/prev()
-                    ├─ []/+-        → app.next/prev_range() → app.reload(db)
-                    ├─ s            → spawn_blocking(sync_all) → app.reload()
-                    └─ e            → export::build_report() + write_html()
+              └─► key event -> handle_key()
+                    ├─ q/Esc        -> app.should_quit = true
+                    ├─ Tab/1-5      -> app.next_tab()
+                    ├─ up/dn/jk     -> app.table_next/prev()
+                    ├─ []/+-        -> app.next/prev_range() -> app.reload(db)
+                    ├─ s            -> spawn_blocking(sync_all) -> app.reload()
+                    └─ e            -> export::build_report() + write_html()
 ```
 
 ---
@@ -135,37 +142,52 @@ We read them once during sync and store in our own DB, avoiding lock contention.
 
 ### Why Ratatui over a web dashboard?
 
-- Stays lightweight — single ~3MB binary, no Electron/browser.
+- Stays lightweight -- single ~3MB binary, no Electron/browser.
 - Works in SSH sessions and Windows Terminal natively.
 - The HTML export covers the "share with stakeholders" use case.
 
 ### Why `session_id` as dedup key rather than timestamp?
 
-Timestamps can collide and clocks can drift.  The source DB's own primary key
-(`message.id`) is globally unique within that source.  We prefix it with the
+Timestamps can collide and clocks can drift. The source DB's own primary key
+(`message.id`) is globally unique within that source. We prefix it with the
 source name (`"opencode:abc123"`) to make it globally unique across sources.
 
-### Why does Copilot sync not exist yet?
+### Why does Copilot sync estimate tokens?
 
-There is no local token log for individual Copilot users.  The GitHub API
-endpoint (`/orgs/{org}/copilot/usage`) requires an organisation or enterprise
-plan.  The implementation stub is deferred until the access model is clearer.
+VS Code Copilot Chat stores full prompt/response text in local JSON files
+(`%APPDATA%\Code\User\workspaceStorage\<hash>\chatSessions\<uuid>.json`)
+but does **not** include `input_tokens` or `output_tokens` fields. The adapter
+estimates tokens using a `chars / 4` heuristic -- a reasonable approximation
+for English text. Costs for Copilot records should be treated as estimates.
 
 ---
 
-## File Size Budget (release binary, `opt-level="z"`)
+## Security Considerations
+
+- **No sensitive content stored**: Only token counts, costs, timestamps, and
+  identifiers are written to `usage.db`. No conversation text or file contents.
+- **SQL injection protection**: `inspect_schema` validates table names against
+  `[a-zA-Z0-9_-]` before use in SQL. All queries use parameterized statements.
+- **HTML export escaping**: `esc()` for HTML context, `esc_js()` for JavaScript
+  string literals (prevents XSS via model names or labels).
+- **Mutex poisoning recovery**: TUI recovers from a poisoned mutex (sync thread
+  panic) instead of crashing, using `unwrap_or_else` on lock.
+- **Transaction rollback**: All batch writes use `BEGIN`/`COMMIT` with automatic
+  `ROLLBACK` on error to prevent partial writes.
+- **CDN pinning**: Chart.js is pinned to exact version 4.4.8 (not `@4` wildcard).
+
+---
+
+## File Size Budget (release binary)
 
 | Component | Approximate contribution |
 |-----------|--------------------------|
 | Ratatui + Crossterm | ~600 KB |
 | rusqlite (bundled SQLite) | ~1.2 MB |
-| Tokio (full) | ~400 KB |
+| Tokio (minimal, for TUI event loop) | ~400 KB |
 | Clap | ~200 KB |
 | Everything else | ~200 KB |
 | **Total** | **~2.6 MB** |
-
-Remove `features = ["bundled"]` from rusqlite and link to a system SQLite
-to drop ~1.2 MB if that matters.
 
 ---
 
@@ -173,11 +195,10 @@ to drop ~1.2 MB if that matters.
 
 | Feature | Where to add |
 |---------|-------------|
-| Copilot sync (org API) | `src/sync/copilot.rs` + `SourcesConfig` |
-| Copilot sync (mitmproxy) | same file, different `locate_db()` / HTTP server |
-| Budget alerts | `App::reload()` — compare summary to config threshold |
-| CSV export | `src/export.rs` — add `write_csv()` |
-| True PDF export | `src/export.rs` — add `printpdf` or call `wkhtmltopdf` |
-| Auto-sync daemon | `src/main.rs` — new `Commands::Watch` using `notify` crate |
+| Budget alerts | `App::reload()` -- compare summary to config threshold |
+| CSV export | `src/export.rs` -- add `write_csv()` |
+| True PDF export | `src/export.rs` -- add `printpdf` or call `wkhtmltopdf` |
+| Auto-sync daemon | `src/main.rs` -- new `Commands::Watch` using `notify` crate |
 | OpenCode plugin | Read `usage.db` from a separate process via SQLite WAL |
 | Multiple DB profiles | Add `--profile` flag to CLI; separate data dirs |
+| Cursor/Windsurf sync | New adapter in `src/sync/` following same pattern |
