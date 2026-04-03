@@ -1,0 +1,174 @@
+use crate::config::Config;
+use crate::db::{
+    Database, DailyUsage, ModelRow, ProjectRow, ProviderRow, SourceRow, UsageSummary,
+};
+use ratatui::widgets::TableState;
+
+pub const TABS: &[&str] = &["Dashboard", "By Model", "By Provider", "By Project", "Timeline"];
+
+/// Time-range presets shown on the Dashboard stat cards
+pub struct StatCard {
+    pub label: &'static str,
+    pub days: i64,
+    pub summary: UsageSummary,
+}
+
+pub struct App {
+    pub config: Config,
+
+    // Navigation
+    pub selected_tab: usize,
+    pub selected_range: usize, // index into RANGES
+    pub table_state: TableState,
+
+    // Stat cards (always 5: 1d / 7d / 30d / 90d / 365d)
+    pub cards: Vec<StatCard>,
+
+    // Tab-specific data (loaded for current range)
+    pub models: Vec<ModelRow>,
+    pub providers: Vec<ProviderRow>,
+    pub projects: Vec<ProjectRow>,
+    pub sources: Vec<SourceRow>,
+    pub daily: Vec<DailyUsage>,
+
+    // Status bar message
+    pub status: String,
+    pub should_quit: bool,
+}
+
+pub const RANGES: &[(&str, i64)] = &[
+    ("1 day", 1),
+    ("7 days", 7),
+    ("30 days", 30),
+    ("90 days", 90),
+    ("1 year", 365),
+];
+
+impl App {
+    pub fn new(config: Config, db: &Database) -> Self {
+        let mut app = App {
+            config,
+            selected_tab: 0,
+            selected_range: 2, // default: 30 days
+            table_state: TableState::default(),
+            cards: Vec::new(),
+            models: Vec::new(),
+            providers: Vec::new(),
+            projects: Vec::new(),
+            sources: Vec::new(),
+            daily: Vec::new(),
+            status: "Press ? for help  |  s = sync  |  e = export  |  q = quit".into(),
+            should_quit: false,
+        };
+        app.reload(db);
+        app
+    }
+
+    /// Re-query the database and populate all view data.
+    pub fn reload(&mut self, db: &Database) {
+        // Stat cards — always all 5 periods
+        self.cards = vec![
+            StatCard { label: "Today",   days: 1,   summary: db.summary(1).unwrap_or_default() },
+            StatCard { label: "7 Days",  days: 7,   summary: db.summary(7).unwrap_or_default() },
+            StatCard { label: "30 Days", days: 30,  summary: db.summary(30).unwrap_or_default() },
+            StatCard { label: "90 Days", days: 90,  summary: db.summary(90).unwrap_or_default() },
+            StatCard { label: "1 Year",  days: 365, summary: db.summary(365).unwrap_or_default() },
+        ];
+
+        let days = RANGES[self.selected_range].1;
+
+        self.models    = db.by_model(days).unwrap_or_default();
+        self.providers = db.by_provider(days).unwrap_or_default();
+        self.projects  = db.by_project(days).unwrap_or_default();
+        self.sources   = db.by_source(days).unwrap_or_default();
+        self.daily     = db.daily_usage(days).unwrap_or_default();
+
+        // Reset table scroll on reload
+        self.table_state.select(Some(0));
+    }
+
+    pub fn current_days(&self) -> i64 {
+        RANGES[self.selected_range].1
+    }
+
+    pub fn current_range_label(&self) -> &str {
+        RANGES[self.selected_range].0
+    }
+
+    // ── Navigation ────────────────────────────────────────────────────────────
+
+    pub fn next_tab(&mut self) {
+        self.selected_tab = (self.selected_tab + 1) % TABS.len();
+        self.table_state.select(Some(0));
+    }
+
+    pub fn prev_tab(&mut self) {
+        if self.selected_tab == 0 {
+            self.selected_tab = TABS.len() - 1;
+        } else {
+            self.selected_tab -= 1;
+        }
+        self.table_state.select(Some(0));
+    }
+
+    pub fn next_range(&mut self, db: &Database) {
+        self.selected_range = (self.selected_range + 1) % RANGES.len();
+        self.reload(db);
+    }
+
+    pub fn prev_range(&mut self, db: &Database) {
+        if self.selected_range == 0 {
+            self.selected_range = RANGES.len() - 1;
+        } else {
+            self.selected_range -= 1;
+        }
+        self.reload(db);
+    }
+
+    /// Scroll the active table down
+    pub fn table_next(&mut self) {
+        let len = self.active_table_len();
+        if len == 0 {
+            return;
+        }
+        let i = self.table_state.selected().unwrap_or(0);
+        self.table_state.select(Some((i + 1).min(len - 1)));
+    }
+
+    /// Scroll the active table up
+    pub fn table_prev(&mut self) {
+        let i = self.table_state.selected().unwrap_or(0);
+        self.table_state.select(Some(i.saturating_sub(1)));
+    }
+
+    fn active_table_len(&self) -> usize {
+        match self.selected_tab {
+            1 => self.models.len(),
+            2 => self.providers.len(),
+            3 => self.projects.len(),
+            _ => 0,
+        }
+    }
+}
+
+// ─── Formatting helpers (used by draw.rs) ────────────────────────────────────
+
+pub fn fmt_tokens(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn fmt_cost(c: f64) -> String {
+    if c < 0.001 {
+        "$0.00".into()
+    } else if c < 1.0 {
+        format!("${:.4}", c)
+    } else {
+        format!("${:.2}", c)
+    }
+}

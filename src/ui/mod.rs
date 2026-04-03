@@ -1,0 +1,157 @@
+pub mod draw;
+
+use anyhow::Result;
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use std::io::{self, Stdout};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::app::App;
+use crate::config::Config;
+use crate::db::Database;
+use crate::export;
+
+pub async fn run(config: Config, db: Database) -> Result<()> {
+    let db = Arc::new(Mutex::new(db));
+    let mut app = {
+        let db = db.lock().unwrap();
+        App::new(config, &db)
+    };
+
+    let mut terminal = setup_terminal()?;
+
+    let result = event_loop(&mut terminal, &mut app, Arc::clone(&db)).await;
+
+    restore_terminal(&mut terminal)?;
+    result
+}
+
+fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let terminal = Terminal::new(backend)?;
+    Ok(terminal)
+}
+
+fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    Ok(())
+}
+
+async fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    app: &mut App,
+    db: Arc<Mutex<Database>>,
+) -> Result<()> {
+    loop {
+        terminal.draw(|frame| draw::render(frame, app))?;
+
+        if !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
+
+        if let Event::Key(key) = event::read()? {
+            handle_key(app, key, Arc::clone(&db)).await?;
+        }
+
+        if app.should_quit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_key(
+    app: &mut App,
+    key: KeyEvent,
+    db: Arc<Mutex<Database>>,
+) -> Result<()> {
+    // Ctrl-C always quits
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        app.should_quit = true;
+        return Ok(());
+    }
+
+    match key.code {
+        // Quit
+        KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
+
+        // Tab navigation
+        KeyCode::Tab | KeyCode::Right => app.next_tab(),
+        KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
+        KeyCode::Char('1') => { app.selected_tab = 0; app.table_state.select(Some(0)); }
+        KeyCode::Char('2') => { app.selected_tab = 1; app.table_state.select(Some(0)); }
+        KeyCode::Char('3') => { app.selected_tab = 2; app.table_state.select(Some(0)); }
+        KeyCode::Char('4') => { app.selected_tab = 3; app.table_state.select(Some(0)); }
+        KeyCode::Char('5') => { app.selected_tab = 4; app.table_state.select(Some(0)); }
+
+        // Table row navigation
+        KeyCode::Down | KeyCode::Char('j') => app.table_next(),
+        KeyCode::Up   | KeyCode::Char('k') => app.table_prev(),
+
+        // Time-range cycling (for tabs 1-4)
+        KeyCode::Char(']') | KeyCode::Char('+') => {
+            let db = db.lock().unwrap();
+            app.next_range(&db);
+            app.status = format!("Range: {}", app.current_range_label());
+        }
+        KeyCode::Char('[') | KeyCode::Char('-') => {
+            let db = db.lock().unwrap();
+            app.prev_range(&db);
+            app.status = format!("Range: {}", app.current_range_label());
+        }
+
+        // Sync
+        KeyCode::Char('s') => {
+            app.status = "Syncing…".into();
+            let cfg = app.config.clone();
+            let db_arc = Arc::clone(&db);
+            // Run sync in a blocking thread so the UI stays responsive
+            let result = tokio::task::spawn_blocking(move || {
+                let db = db_arc.lock().unwrap();
+                // We need an async sync; for the blocking wrapper use a local runtime
+                tokio::runtime::Handle::current().block_on(crate::sync::sync_all(&cfg, &db))
+            })
+            .await;
+
+            match result {
+                Ok(Ok(n)) => {
+                    let db = db.lock().unwrap();
+                    app.reload(&db);
+                    app.status = format!("Sync complete: {} new records", n);
+                }
+                Ok(Err(e)) => app.status = format!("Sync error: {:#}", e),
+                Err(e) => app.status = format!("Task error: {:#}", e),
+            }
+        }
+
+        // Export
+        KeyCode::Char('e') => {
+            let days = app.current_days();
+            let output = std::path::PathBuf::from("report.html");
+            let db = db.lock().unwrap();
+            match export::build_report(&db, days).and_then(|r| export::write_html(&r, &output)) {
+                Ok(_) => app.status = format!("Exported → {}", output.display()),
+                Err(e) => app.status = format!("Export error: {:#}", e),
+            }
+        }
+
+        // Help toggle
+        KeyCode::Char('?') => {
+            app.status =
+                "Keys: Tab/←→ tabs  ↑↓/jk rows  []/+- range  s sync  e export  q quit".into();
+        }
+
+        _ => {}
+    }
+    Ok(())
+}

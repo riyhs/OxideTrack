@@ -1,0 +1,274 @@
+//! OpenCode sync adapter.
+//!
+//! OpenCode stores sessions in a SQLite database (Drizzle ORM).  Run
+//! `tt inspect <path>` to discover the exact schema on your installation.
+//!
+//! Expected DB location (Windows): ~\.local\share\opencode\opencode.db
+//! Expected DB location (Linux):   ~/.local/share/opencode/opencode.db
+//!
+//! Current schema (OpenCode ≥ 2026, Drizzle ORM):
+//!
+//!   message
+//!     id            TEXT  PK
+//!     session_id    TEXT  FK → session.id
+//!     time_created  INTEGER   Unix milliseconds
+//!     time_updated  INTEGER   Unix milliseconds
+//!     data          TEXT      JSON blob containing:
+//!       $.role        "user" | "assistant"
+//!       $.modelID     model id, e.g. "claude-sonnet-4-5-20251001"
+//!       $.providerID  e.g. "anthropic", "openai"
+//!       $.tokens.input   input token count
+//!       $.tokens.output  output token count
+//!       $.path.cwd       working directory (assistant messages)
+//!
+//!   session
+//!     id         TEXT  PK
+//!     directory  TEXT        working directory
+//!
+//! A fallback query for older flat-column schemas is attempted if the Drizzle
+//! query fails.  If your schema still differs, edit the SQL below or re-run
+//! `tt inspect <path>` to see the actual layout.
+
+use anyhow::{Context, Result};
+use chrono::DateTime;
+use rusqlite::{params, Connection};
+
+use super::{normalise_provider, RecordBuilder};
+use crate::config::Config;
+use crate::db::Database;
+
+pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
+    let src_path = locate_db(cfg)?;
+    let src =
+        Connection::open(&src_path).with_context(|| format!("Cannot open {}", src_path.display()))?;
+
+    let last_sync = db.get_last_sync("opencode")?.unwrap_or_default();
+
+    // ── Try the "standard" schema first ───────────────────────────────────────
+    let records = match read_standard_schema(&src, &last_sync, cfg) {
+        Ok(r) => r,
+        Err(e) => {
+            // Fallback: try alternate column names seen in some builds
+            match read_alternate_schema(&src, &last_sync, cfg) {
+                Ok(r) => r,
+                Err(e2) => {
+                    return Err(anyhow::anyhow!(
+                        "Could not read OpenCode schema.\n  \
+                         Primary error: {:#}\n  \
+                         Alternate error: {:#}\n  \
+                         Run `tt inspect {}` to see the actual schema.",
+                        e,
+                        e2,
+                        src_path.display()
+                    ));
+                }
+            }
+        }
+    };
+
+    let inserted = db.insert_records(&records)?;
+    db.update_sync_state("opencode")?;
+    Ok(inserted)
+}
+
+fn locate_db(cfg: &Config) -> Result<std::path::PathBuf> {
+    if let Some(p) = &cfg.sources.opencode_db {
+        return Ok(p.clone());
+    }
+
+    let candidates = [
+        // Windows
+        dirs::data_dir().map(|d| d.join("opencode").join("opencode.db")),
+        // Linux / macOS
+        dirs::home_dir().map(|h| h.join(".local").join("share").join("opencode").join("opencode.db")),
+        // fallback: current dir
+        Some(std::path::PathBuf::from("opencode.db")),
+    ];
+
+    for c in candidates.into_iter().flatten() {
+        if c.exists() {
+            return Ok(c);
+        }
+    }
+
+    Err(anyhow::anyhow!(
+        "OpenCode database not found. Set sources.opencode_db in config.toml \
+         or run `tt inspect <path>` to inspect manually."
+    ))
+}
+
+// ── Drizzle schema (OpenCode ≥ 2026) ──────────────────────────────────────────
+
+fn read_standard_schema(
+    conn: &Connection,
+    since: &str,
+    cfg: &Config,
+) -> Result<Vec<crate::db::UsageRecord>> {
+    let builder = RecordBuilder { source: "opencode" };
+
+    // Convert RFC 3339 last_sync to Unix ms for integer comparison.
+    // If empty or unparseable, default to 0 (import everything).
+    let since_ms: i64 = if since.is_empty() {
+        0
+    } else {
+        DateTime::parse_from_rfc3339(since)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0)
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT
+             m.id,
+             m.session_id,
+             json_extract(m.data, '$.modelID')                    AS model,
+             json_extract(m.data, '$.providerID')                 AS provider_id,
+             COALESCE(json_extract(m.data, '$.tokens.input'), 0)  AS input_tokens,
+             COALESCE(json_extract(m.data, '$.tokens.output'), 0) AS output_tokens,
+             m.time_created,
+             COALESCE(json_extract(m.data, '$.path.cwd'), s.directory) AS cwd
+         FROM message m
+         LEFT JOIN session s ON s.id = m.session_id
+         WHERE json_extract(m.data, '$.role') = 'assistant'
+           AND (COALESCE(json_extract(m.data, '$.tokens.input'), 0) > 0
+             OR COALESCE(json_extract(m.data, '$.tokens.output'), 0) > 0)
+           AND m.time_created > ?1
+         ORDER BY m.time_created ASC",
+    )?;
+
+    let rows = stmt.query_map(params![since_ms], |row| {
+        Ok((
+            row.get::<_, String>(0)?,         // message id
+            row.get::<_, String>(1)?,         // session_id
+            row.get::<_, Option<String>>(2)?, // model
+            row.get::<_, Option<String>>(3)?, // provider_id
+            row.get::<_, i64>(4)?,            // input_tokens
+            row.get::<_, i64>(5)?,            // output_tokens
+            row.get::<_, i64>(6)?,            // time_created (Unix ms)
+            row.get::<_, Option<String>>(7)?, // cwd
+        ))
+    })?;
+
+    let mut records = Vec::new();
+    for row in rows.filter_map(|r| r.ok()) {
+        let (msg_id, _session_id, model_opt, provider_opt, input, output, time_ms, cwd) = row;
+
+        let model = model_opt.unwrap_or_default();
+        let raw_provider = provider_opt.unwrap_or_default();
+
+        let provider = if raw_provider.is_empty() {
+            infer_provider_from_model(&model)
+        } else {
+            normalise_provider(&raw_provider)
+        };
+
+        let project = cwd
+            .as_deref()
+            .and_then(|p| cfg.resolve_project(p));
+
+        let cost = cfg.calc_cost(&model, input, output);
+
+        // Convert Unix ms → RFC 3339 for storage in the aggregation DB
+        let ts = DateTime::from_timestamp_millis(time_ms)
+            .map(|dt| dt.to_rfc3339())
+            .unwrap_or_default();
+
+        records.push(builder.build(
+            provider,
+            &model,
+            project,
+            input,
+            output,
+            cost,
+            format!("opencode:{}", msg_id),
+            &ts,
+        ));
+    }
+    Ok(records)
+}
+
+// ── Flat-column fallback (older OpenCode builds) ──────────────────────────────
+
+fn read_alternate_schema(
+    conn: &Connection,
+    since: &str,
+    cfg: &Config,
+) -> Result<Vec<crate::db::UsageRecord>> {
+    let builder = RecordBuilder { source: "opencode" };
+
+    // Older builds stored columns directly on the message table
+    let mut stmt = conn.prepare(
+        "SELECT
+             m.id,
+             m.session_id,
+             m.model,
+             COALESCE(m.provider_id, ''),
+             COALESCE(m.input_tokens, 0),
+             COALESCE(m.output_tokens, 0),
+             m.created_at,
+             s.path
+         FROM message m
+         LEFT JOIN session s ON s.id = m.session_id
+         WHERE m.role = 'assistant'
+           AND (m.input_tokens > 0 OR m.output_tokens > 0)
+           AND (m.created_at > ?1 OR ?1 = '')
+         ORDER BY m.created_at ASC",
+    )?;
+
+    map_rows(conn, &mut stmt, since, cfg, &builder)
+}
+
+fn map_rows(
+    _conn: &Connection,
+    stmt: &mut rusqlite::Statement,
+    since: &str,
+    cfg: &Config,
+    builder: &RecordBuilder,
+) -> Result<Vec<crate::db::UsageRecord>> {
+    let rows = stmt.query_map(params![since], |row| {
+        Ok((
+            row.get::<_, String>(0)?,  // message id
+            row.get::<_, String>(1)?,  // session_id
+            row.get::<_, String>(2)?,  // model
+            row.get::<_, String>(3)?,  // provider_id
+            row.get::<_, i64>(4)?,     // input_tokens
+            row.get::<_, i64>(5)?,     // output_tokens
+            row.get::<_, String>(6)?,  // created_at
+            row.get::<_, Option<String>>(7)?, // cwd / path
+        ))
+    })?;
+
+    let mut records = Vec::new();
+    for row in rows.filter_map(|r| r.ok()) {
+        let (msg_id, _session_id, model, raw_provider, input, output, ts, cwd) = row;
+
+        // Provider can come from provider_id field OR be embedded in model name
+        let provider = if raw_provider.is_empty() {
+            infer_provider_from_model(&model)
+        } else {
+            normalise_provider(&raw_provider)
+        };
+
+        let project = cwd
+            .as_deref()
+            .and_then(|p| cfg.resolve_project(p));
+
+        let cost = cfg.calc_cost(&model, input, output);
+
+        records.push(builder.build(
+            provider,
+            &model,
+            project,
+            input,
+            output,
+            cost,
+            // Use message id as dedup key so re-syncs don't double-count
+            format!("opencode:{}", msg_id),
+            &ts,
+        ));
+    }
+    Ok(records)
+}
+
+fn infer_provider_from_model(model: &str) -> String {
+    normalise_provider(model)
+}

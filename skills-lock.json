@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "skills": {
+    "rust-engineer": {
+      "source": "jeffallan/claude-skills",
+      "sourceType": "github",
+      "computedHash": "3bc7367d913e710bc7c37f8cc33c60507210d334e2de821db09b39647acc0f8a"
+    }
+  }
+}

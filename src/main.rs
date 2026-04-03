@@ -1,0 +1,75 @@
+mod app;
+mod config;
+mod db;
+mod export;
+mod sync;
+mod ui;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "tt", about = "AI token usage tracker", long_about = None)]
+struct Cli {
+    /// Path to config file (default: %APPDATA%/token-tracker/config.toml)
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Pull latest token data from all configured sources
+    Sync,
+    /// Export usage report to HTML
+    Export {
+        /// Output file path
+        #[arg(short, long, default_value = "report.html")]
+        output: PathBuf,
+        /// Number of days to include (default: 30)
+        #[arg(short, long, default_value = "30")]
+        days: i64,
+    },
+    /// Show interactive TUI dashboard (default)
+    Dashboard,
+    /// Print a schema discovery report for a source DB
+    Inspect {
+        /// Path to an OpenCode or Zed SQLite database
+        path: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    let cfg = config::Config::load(cli.config.as_deref())?;
+    let db_path = cfg.data_dir().join("usage.db");
+    std::fs::create_dir_all(db_path.parent().unwrap())?;
+
+    let db = db::Database::open(&db_path)?;
+
+    match cli.command.unwrap_or(Commands::Dashboard) {
+        Commands::Sync => {
+            println!("Syncing from all configured sources...");
+            let count = sync::sync_all(&cfg, &db).await?;
+            println!("Synced {} new records.", count);
+        }
+        Commands::Export { output, days } => {
+            let report = export::build_report(&db, days)?;
+            export::write_html(&report, &output)?;
+            println!("Report written to {}", output.display());
+        }
+        Commands::Dashboard => {
+            ui::run(cfg, db).await?;
+        }
+        Commands::Inspect { path } => {
+            sync::inspect_schema(&path)?;
+        }
+    }
+
+    Ok(())
+}
