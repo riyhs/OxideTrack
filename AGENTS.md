@@ -1,4 +1,4 @@
-# AGENTS.md -- Token Tracker
+# AGENTS.md -- OxideTrack
 
 Read this first, every session. Then `.agents/CONTEXT.md`, then `.agents/lessons.md`.
 
@@ -6,7 +6,7 @@ Read this first, every session. Then `.agents/CONTEXT.md`, then `.agents/lessons
 
 ## Project Overview
 
-**Name:** token-tracker | **Binary:** `tt` | **Stack:** Rust 2021 + Ratatui + SQLite
+**Name:** oxidetrack | **Binary:** `tt` | **Stack:** Rust 2021 + Ratatui + SQLite
 **Purpose:** TUI that aggregates AI token usage from OpenCode, Zed, and VS Code Copilot
 into a local SQLite database. Displays a Ratatui dashboard with HTML export.
 

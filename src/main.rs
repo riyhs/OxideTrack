@@ -12,7 +12,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "tt", about = "AI token usage tracker", long_about = None)]
 struct Cli {
-    /// Path to config file (default: %APPDATA%/token-tracker/config.toml)
+    /// Path to config file (default: %APPDATA%/oxidetrack/config.toml)
     #[arg(short, long)]
     config: Option<PathBuf>,
 
@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
         Commands::Sync => {
             println!("Syncing from all configured sources...");
             let count = sync::sync_all(&cfg, &db).await?;
-            println!("Synced {} new records.", count);
+            println!("Done. {} new records.", count);
         }
         Commands::Export { output, days } => {
             let report = export::build_report(&db, days)?;

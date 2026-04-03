@@ -4,7 +4,7 @@
 
 ## Project
 
-**Name:** token-tracker
+**Name:** oxidetrack
 **Binary:** `tt`
 **Stack:** Rust 2021 + Ratatui 0.28 + rusqlite (bundled) + Tokio + Clap 4
 **Purpose:** TUI that aggregates AI token usage from OpenCode, Zed, and VS Code Copilot
@@ -14,7 +14,7 @@ into a local SQLite database. Displays a Ratatui dashboard with HTML export.
 
 **Status:** MVP functional -- OpenCode (Drizzle schema) and Zed sync working, TUI dashboard operational
 **Branch:** main | **Worktree:** ./
-**Last completed:** Fixed OpenCode sync adapter for Drizzle ORM schema (json_extract on data column, integer timestamps)
+**Last completed:** Fixed 3 TUI bugs: table highlight readability, double key movement, layout corruption after sync
 **In progress:** --
 **Next:** Add test suite, Copilot sync adapter, budget alerts
 
@@ -47,4 +47,4 @@ None.
 
 ---
 
-_Updated: 2026-04-03_
+_Updated: 2026-04-03 (bug fixes: highlight, double-move, sync corruption)_

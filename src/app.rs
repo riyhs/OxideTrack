@@ -1,10 +1,14 @@
 use crate::config::Config;
-use crate::db::{
-    Database, DailyUsage, ModelRow, ProjectRow, ProviderRow, SourceRow, UsageSummary,
-};
+use crate::db::{DailyUsage, Database, ModelRow, ProjectRow, ProviderRow, SourceRow, UsageSummary};
 use ratatui::widgets::TableState;
 
-pub const TABS: &[&str] = &["Dashboard", "By Model", "By Provider", "By Project", "Timeline"];
+pub const TABS: &[&str] = &[
+    "Dashboard",
+    "By Model",
+    "By Provider",
+    "By Project",
+    "Timeline",
+];
 
 /// Time-range presets shown on the Dashboard stat cards
 pub struct StatCard {
@@ -34,6 +38,8 @@ pub struct App {
     // Status bar message
     pub status: String,
     pub should_quit: bool,
+    /// Set to true after a sync to force a full terminal clear on the next frame.
+    pub needs_clear: bool,
 }
 
 pub const RANGES: &[(&str, i64)] = &[
@@ -59,6 +65,7 @@ impl App {
             daily: Vec::new(),
             status: "Press ? for help  |  s = sync  |  e = export  |  q = quit".into(),
             should_quit: false,
+            needs_clear: false,
         };
         app.reload(db);
         app
@@ -68,20 +75,40 @@ impl App {
     pub fn reload(&mut self, db: &Database) {
         // Stat cards — always all 5 periods
         self.cards = vec![
-            StatCard { label: "Today",   days: 1,   summary: db.summary(1).unwrap_or_default() },
-            StatCard { label: "7 Days",  days: 7,   summary: db.summary(7).unwrap_or_default() },
-            StatCard { label: "30 Days", days: 30,  summary: db.summary(30).unwrap_or_default() },
-            StatCard { label: "90 Days", days: 90,  summary: db.summary(90).unwrap_or_default() },
-            StatCard { label: "1 Year",  days: 365, summary: db.summary(365).unwrap_or_default() },
+            StatCard {
+                label: "Today",
+                days: 1,
+                summary: db.summary(1).unwrap_or_default(),
+            },
+            StatCard {
+                label: "7 Days",
+                days: 7,
+                summary: db.summary(7).unwrap_or_default(),
+            },
+            StatCard {
+                label: "30 Days",
+                days: 30,
+                summary: db.summary(30).unwrap_or_default(),
+            },
+            StatCard {
+                label: "90 Days",
+                days: 90,
+                summary: db.summary(90).unwrap_or_default(),
+            },
+            StatCard {
+                label: "1 Year",
+                days: 365,
+                summary: db.summary(365).unwrap_or_default(),
+            },
         ];
 
         let days = RANGES[self.selected_range].1;
 
-        self.models    = db.by_model(days).unwrap_or_default();
+        self.models = db.by_model(days).unwrap_or_default();
         self.providers = db.by_provider(days).unwrap_or_default();
-        self.projects  = db.by_project(days).unwrap_or_default();
-        self.sources   = db.by_source(days).unwrap_or_default();
-        self.daily     = db.daily_usage(days).unwrap_or_default();
+        self.projects = db.by_project(days).unwrap_or_default();
+        self.sources = db.by_source(days).unwrap_or_default();
+        self.daily = db.daily_usage(days).unwrap_or_default();
 
         // Reset table scroll on reload
         self.table_state.select(Some(0));

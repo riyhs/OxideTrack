@@ -88,8 +88,7 @@ impl Config {
         let raw = std::fs::read_to_string(&config_path)
             .with_context(|| format!("Cannot read config at {}", config_path.display()))?;
 
-        toml::from_str(&raw)
-            .with_context(|| format!("Invalid config at {}", config_path.display()))
+        toml::from_str(&raw).with_context(|| format!("Invalid config at {}", config_path.display()))
     }
 
     pub fn default_config_path() -> PathBuf {
@@ -97,12 +96,12 @@ impl Config {
     }
 
     fn app_data_dir() -> PathBuf {
-        // Windows: %APPDATA%\token-tracker
-        // Linux/macOS: ~/.local/share/token-tracker
+        // Windows: %APPDATA%\oxidetrack
+        // Linux/macOS: ~/.local/share/oxidetrack
         if let Some(d) = dirs::data_dir() {
-            d.join("token-tracker")
+            d.join("oxidetrack")
         } else {
-            PathBuf::from(".token-tracker")
+            PathBuf::from(".oxidetrack")
         }
     }
 

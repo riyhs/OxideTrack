@@ -1,5 +1,5 @@
 [package]
-name = "token-tracker"
+name = "oxidetrack"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight TUI for tracking AI token usage across OpenCode, Zed, and VS Code Copilot"

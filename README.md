@@ -1,10 +1,10 @@
-# 🤖 Token Tracker (`tt`)
+# 🦀 OxideTrack (`tt`)
 
 A lightweight TUI for tracking AI token usage across **OpenCode**, **Zed**, and **VS Code Copilot** on Windows (and Linux/macOS).
 
 ```
 ╔══════════════════════════════════════════════════════════════════╗
-║ 🤖 Token Tracker  v0.1.0  |  OpenCode · Zed · Copilot           ║
+║ 🦀 OxideTrack  v0.1.0  |  OpenCode · Zed · Copilot           ║
 ╠══════════════════════════════════════════════════════════════════╣
 ║ [1 Dashboard] [2 By Model] [3 By Provider] [4 By Project] [5 →] ║
 ╠══════════╦══════════╦══════════╦══════════╦══════════════════════╣
@@ -36,7 +36,7 @@ A lightweight TUI for tracking AI token usage across **OpenCode**, **Zed**, and 
 
 ```powershell
 # Clone / copy this directory, then:
-cd token-tracker
+cd oxidetrack
 cargo build --release
 # Binary: target\release\tt.exe
 ```
@@ -71,8 +71,8 @@ Config file is auto-created at first run:
 
 | OS      | Path |
 |---------|------|
-| Windows | `%APPDATA%\token-tracker\config.toml` |
-| Linux   | `~/.local/share/token-tracker/config.toml` |
+| Windows | `%APPDATA%\oxidetrack\config.toml` |
+| Linux   | `~/.local/share/oxidetrack/config.toml` |
 
 ```toml
 [sources]
@@ -88,7 +88,7 @@ copilot  = false   # requires GitHub org API token
 # Map any path prefix → project name
 'C:\Users\you\dev\my-saas'   = "My SaaS"
 'C:\Users\you\dev\api'       = "API Service"
-'C:\Users\you\dev\token-tracker' = "Token Tracker"
+'C:\Users\you\dev\oxidetrack' = "OxideTrack"
 
 [pricing]
 # USD per 1M tokens: [input, output]
@@ -150,7 +150,7 @@ This prints all tables and sample rows. Then update the SQL in `src/sync/opencod
 ## Data Storage
 
 Your aggregation database lives at:
-- Windows: `%APPDATA%\token-tracker\usage.db`
-- Linux: `~/.local/share/token-tracker/usage.db`
+- Windows: `%APPDATA%\oxidetrack\usage.db`
+- Linux: `~/.local/share/oxidetrack/usage.db`
 
 It is a plain SQLite file — query it directly with any SQLite tool.

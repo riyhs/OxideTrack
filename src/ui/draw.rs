@@ -3,9 +3,7 @@ use ratatui::{
     style::{Color, Modifier, Style, Stylize},
     symbols,
     text::{Line, Span},
-    widgets::{
-        Block, Borders, Cell, Paragraph, Row, Sparkline, Table, Tabs, Wrap,
-    },
+    widgets::{Block, Borders, Cell, Paragraph, Row, Sparkline, Table, Tabs, Wrap},
     Frame,
 };
 
@@ -45,7 +43,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
 fn draw_title(frame: &mut Frame, _app: &App, area: Rect) {
     let title = Paragraph::new(Line::from(vec![
-        Span::styled(" 🤖 Token Tracker", Style::default().fg(C_ACCENT).bold()),
+        Span::styled(" 🦀 OxideTrack", Style::default().fg(C_ACCENT).bold()),
         Span::styled(
             "  v0.1.0  |  OpenCode · Zed · Copilot",
             Style::default().fg(C_DIM),
@@ -60,9 +58,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
     let titles: Vec<Line> = TABS
         .iter()
         .enumerate()
-        .map(|(i, t)| {
-            Line::from(format!(" {} {} ", i + 1, t))
-        })
+        .map(|(i, t)| Line::from(format!(" {} {} ", i + 1, t)))
         .collect();
 
     let tabs = Tabs::new(titles)
@@ -98,8 +94,8 @@ fn draw_dashboard(frame: &mut Frame, app: &App, area: Rect) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(7),  // stat cards
-            Constraint::Min(0),     // sparkline + sources
+            Constraint::Length(7), // stat cards
+            Constraint::Min(0),    // sparkline + sources
         ])
         .split(area);
 
@@ -137,7 +133,11 @@ fn draw_stat_card(frame: &mut Frame, area: Rect, label: &str, s: &crate::db::Usa
             Style::default().fg(token_color).bold(),
         )),
         Line::from(Span::styled(
-            format!("↑{} ↓{}", fmt_tokens(s.input_tokens), fmt_tokens(s.output_tokens)),
+            format!(
+                "↑{} ↓{}",
+                fmt_tokens(s.input_tokens),
+                fmt_tokens(s.output_tokens)
+            ),
             Style::default().fg(C_DIM),
         )),
         Line::from(Span::styled(
@@ -158,26 +158,17 @@ fn draw_stat_card(frame: &mut Frame, area: Rect, label: &str, s: &crate::db::Usa
         ))
         .border_style(Style::default().fg(C_DIM));
 
-    let para = Paragraph::new(text)
-        .block(block)
-        .wrap(Wrap { trim: true });
+    let para = Paragraph::new(text).block(block).wrap(Wrap { trim: true });
 
     frame.render_widget(para, area);
 }
 
 fn draw_mini_sparkline(frame: &mut Frame, app: &App, area: Rect) {
-    let data: Vec<u64> = app
-        .daily
-        .iter()
-        .map(|d| d.total_tokens as u64)
-        .collect();
+    let data: Vec<u64> = app.daily.iter().map(|d| d.total_tokens as u64).collect();
 
     let max = data.iter().copied().max().unwrap_or(1);
 
-    let title = format!(
-        " Daily tokens — {} ",
-        app.current_range_label()
-    );
+    let title = format!(" Daily tokens — {} ", app.current_range_label());
 
     let sparkline = Sparkline::default()
         .block(
@@ -216,14 +207,12 @@ fn draw_source_breakdown(frame: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(C_ACCENT).bold())
         .bottom_margin(1);
 
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Sources ")
-                .border_style(Style::default().fg(C_DIM)),
-        );
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Sources ")
+            .border_style(Style::default().fg(C_DIM)),
+    );
 
     frame.render_widget(table, area);
 }
@@ -231,9 +220,11 @@ fn draw_source_breakdown(frame: &mut Frame, app: &App, area: Rect) {
 // ─── By Model ─────────────────────────────────────────────────────────────────
 
 fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
-    let header = Row::new(["Model", "Provider", "Total", "Input", "Output", "Cost", "Reqs"])
-        .style(Style::default().fg(C_ACCENT).bold())
-        .bottom_margin(1);
+    let header = Row::new([
+        "Model", "Provider", "Total", "Input", "Output", "Cost", "Reqs",
+    ])
+    .style(Style::default().fg(C_ACCENT).bold())
+    .bottom_margin(1);
 
     let rows: Vec<Row> = app
         .models
@@ -270,7 +261,7 @@ fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
                 .title(title)
                 .border_style(Style::default().fg(C_DIM)),
         )
-        .highlight_style(Style::default().bg(Color::DarkGray))
+        .highlight_style(Style::default().bg(Color::Rgb(45, 55, 72)).fg(Color::White))
         .highlight_symbol(symbols::scrollbar::VERTICAL.end);
 
     frame.render_stateful_widget(table, area, &mut app.table_state.clone());
@@ -312,7 +303,7 @@ fn draw_by_provider(frame: &mut Frame, app: &App, area: Rect) {
                 .title(title)
                 .border_style(Style::default().fg(C_DIM)),
         )
-        .highlight_style(Style::default().bg(Color::DarkGray));
+        .highlight_style(Style::default().bg(Color::Rgb(45, 55, 72)).fg(Color::White));
 
     frame.render_stateful_widget(table, area, &mut app.table_state.clone());
 }
@@ -353,7 +344,7 @@ fn draw_by_project(frame: &mut Frame, app: &App, area: Rect) {
                 .title(title)
                 .border_style(Style::default().fg(C_DIM)),
         )
-        .highlight_style(Style::default().bg(Color::DarkGray));
+        .highlight_style(Style::default().bg(Color::Rgb(45, 55, 72)).fg(Color::White));
 
     frame.render_stateful_widget(table, area, &mut app.table_state.clone());
 }

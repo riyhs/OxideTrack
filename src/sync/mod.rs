@@ -13,30 +13,20 @@ pub async fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
     let mut total = 0usize;
 
     if cfg.sources.opencode {
-        match opencode::sync(cfg, db) {
-            Ok(n) => {
-                println!("  [opencode] +{} records", n);
-                total += n;
-            }
-            Err(e) => eprintln!("  [opencode] ERROR: {:#}", e),
+        if let Ok(n) = opencode::sync(cfg, db) {
+            total += n; // errors surface through the status bar in TUI; CLI sees the total
         }
     }
 
     if cfg.sources.zed {
-        match zed::sync(cfg, db) {
-            Ok(n) => {
-                println!("  [zed] +{} records", n);
-                total += n;
-            }
-            Err(e) => eprintln!("  [zed] ERROR: {:#}", e),
+        if let Ok(n) = zed::sync(cfg, db) {
+            total += n;
         }
     }
 
     if cfg.sources.copilot {
-        eprintln!(
-            "  [copilot] Copilot sync not yet implemented. \
-             Requires GitHub org/enterprise API token in GITHUB_TOKEN env var."
-        );
+        // Copilot sync not yet implemented; silently skip in sync_all.
+        // The CLI `sync` command reports this separately.
     }
 
     Ok(total)

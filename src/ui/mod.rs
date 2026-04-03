@@ -2,7 +2,7 @@ pub mod draw;
 
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -53,6 +53,12 @@ async fn event_loop(
     db: Arc<Mutex<Database>>,
 ) -> Result<()> {
     loop {
+        // After a sync the terminal buffer may be stale; clear once and repaint.
+        if app.needs_clear {
+            terminal.clear()?;
+            app.needs_clear = false;
+        }
+
         terminal.draw(|frame| draw::render(frame, app))?;
 
         if !event::poll(Duration::from_millis(200))? {
@@ -60,6 +66,11 @@ async fn event_loop(
         }
 
         if let Event::Key(key) = event::read()? {
+            // Only handle key-press events; crossterm also fires Release/Repeat
+            // on some platforms which would double every navigation action.
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
             handle_key(app, key, Arc::clone(&db)).await?;
         }
 
@@ -128,6 +139,7 @@ async fn handle_key(
                     let db = db.lock().unwrap();
                     app.reload(&db);
                     app.status = format!("Sync complete: {} new records", n);
+                    app.needs_clear = true;
                 }
                 Ok(Err(e)) => app.status = format!("Sync error: {:#}", e),
                 Err(e) => app.status = format!("Task error: {:#}", e),

@@ -1,4 +1,4 @@
-# ARCHITECTURE.md — Token Tracker
+# ARCHITECTURE.md — OxideTrack
 
 ## System Overview
 
@@ -29,7 +29,7 @@
                                 ▼
 ┌─────────────────── Aggregation DB ──────────────────────────────┐
 │                                                                  │
-│  %APPDATA%\token-tracker\usage.db   (SQLite + WAL mode)         │
+│  %APPDATA%\oxidetrack\usage.db   (SQLite + WAL mode)         │
 │                                                                  │
 │  usage_records                                                   │
 │  ├─ id            INTEGER PK AUTOINCREMENT                       │

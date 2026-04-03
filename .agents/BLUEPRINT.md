@@ -4,7 +4,7 @@
 
 ## PROJECT
 
-**Name:** token-tracker | **Type:** CLI/TUI tool | **Stack:** Rust 2021 + Ratatui + SQLite
+**Name:** oxidetrack | **Type:** CLI/TUI tool | **Stack:** Rust 2021 + Ratatui + SQLite
 **Goal:** Aggregate AI token usage from multiple editors into one dashboard with cost tracking.
 
 ## ARCHITECTURE
