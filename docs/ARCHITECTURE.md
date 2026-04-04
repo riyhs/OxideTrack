@@ -5,17 +5,17 @@
 ```
 ┌─────────────────────── Data Sources ────────────────────────────┐
 │                                                                  │
-│  OpenCode                Zed Editor           VS Code Copilot   │
-│  %APPDATA%\opencode\     %LOCALAPPDATA%\Zed\  %APPDATA%\Code\   │
-│  opencode.db             threads\threads.db   User\workspace-   │
-│  (SQLite)                (SQLite)             Storage\*\chat*.json│
+│  OpenCode                Zed Editor                             │
+│  %APPDATA%\opencode\     %LOCALAPPDATA%\Zed\                   │
+│  opencode.db             threads\threads.db                     │
+│  (SQLite)                (SQLite — no token data yet)           │
 │                                                                  │
-└───────────┬─────────────────┬──────────────────┬───────────────┘
-            │                 │                  │
-            ▼                 ▼                  ▼
+└───────────┬─────────────────┬───────────────────────────────────┘
+            │                 │
+            ▼                 ▼
 ┌─────────────────────── Sync Layer ──────────────────────────────┐
 │                                                                  │
-│  src/sync/opencode.rs    src/sync/zed.rs    src/sync/copilot.rs │
+│  src/sync/opencode.rs    src/sync/zed.rs (placeholder)          │
 │  ┌────────────────────────────────────────────────────────────┐ │
 │  │  1. Locate source DB/files (auto-discover or config)       │ │
 │  │  2. Read rows/sessions newer than last_sync timestamp      │ │
@@ -23,7 +23,10 @@
 │  │  4. Return Vec<UsageRecord>                                │ │
 │  └────────────────────────────────────────────────────────────┘ │
 │                                                                  │
-│  sync::sync_all() calls each enabled adapter, inserts results   │
+│  sync::sync_all():                                              │
+│    1. pricing::refresh()  -- fetch models.dev, update cache     │
+│    2. Call each enabled adapter                                 │
+│    3. Insert results into usage.db                              │
 │  (fully synchronous -- no async runtime needed)                 │
 └───────────────────────────────┬─────────────────────────────────┘
                                 │ Vec<UsageRecord>
@@ -34,7 +37,7 @@
 │                                                                  │
 │  usage_records                                                   │
 │  ├─ id            INTEGER PK AUTOINCREMENT                       │
-│  ├─ source        TEXT   "opencode" | "zed" | "copilot"          │
+│  ├─ source        TEXT   "opencode" | "zed"                      │
 │  ├─ provider      TEXT   "anthropic" | "openai" | ...            │
 │  ├─ model         TEXT                                           │
 │  ├─ project       TEXT   nullable (auto-detected or config map)  │
@@ -71,25 +74,22 @@
 ```
 oxtrack sync
   │
-  ├─► config::Config::load()                   read config.toml
+  ├─► config::Config::load()                   read config.toml + merge pricing
   ├─► db::Database::open(usage.db)             open aggregation DB
   └─► sync::sync_all(cfg, db)                  (synchronous -- no async)
         │
-        ├─► opencode::sync(cfg, db)
-        │     ├─ locate_db()                   auto-discover or use override
-        │     ├─ db.get_last_sync("opencode")  incremental: only new rows
-        │     ├─ query source SQLite            read_standard_schema -> fallback
-        │     ├─ map rows -> UsageRecord[]      normalise provider, calc cost
-        │     ├─ db.insert_records()            UNIQUE INDEX prevents dupes
-        │     └─ db.update_sync_state()         record new high-watermark
+        ├─► pricing::refresh(data_dir)          fetch https://models.dev/api.json
+        │     ├─ ureq GET /api.json             live model cost data
+        │     ├─ flatten to HashMap<model, [in, out]>
+        │     └─ write models_cache.json        used on next startup / offline
         │
-        ├─► zed::sync(cfg, db)                 same pattern + project from threads.db
-        │
-        └─► copilot::sync(cfg, db)            parse VS Code chat session JSONs
-              ├─ walk workspaceStorage dirs
-              ├─ read chatSessions/*.json
-              ├─ estimate tokens via chars/4 heuristic (no native token count)
-              └─ extract model/provider from response metadata
+        └─► opencode::sync(cfg, db)
+              ├─ locate_db()                   auto-discover or use override
+              ├─ db.get_last_sync("opencode")  incremental: only new rows
+              ├─ query source SQLite            read_standard_schema -> fallback
+              ├─ map rows -> UsageRecord[]      normalise provider, calc cost
+              ├─ db.insert_records()            UNIQUE INDEX prevents dupes
+              └─ db.update_sync_state()         record new high-watermark
 ```
 
 ---
@@ -110,7 +110,7 @@ oxtrack  (or oxtrack dashboard)
               │     ├─ draw_tabs()
               │     └─ draw_content()  dispatches to tab-specific draw fn
               │           ├─ draw_dashboard()    stat cards + sparkline
-              │           ├─ draw_by_model()     Table + TableState
+              │           ├─ draw_by_model()     Table + TableState (9 cols incl. In$/Out$)
               │           ├─ draw_by_provider()  Table + TableState
               │           ├─ draw_by_project()   Table + TableState
               │           └─ draw_timeline()     two Sparklines
@@ -122,6 +122,27 @@ oxtrack  (or oxtrack dashboard)
                     ├─ []/+-        -> app.next/prev_range() -> app.reload(db)
                     ├─ s            -> spawn_blocking(sync_all) -> app.reload()
                     └─ e            -> export::build_report() + write_html()
+```
+
+---
+
+## Pricing System
+
+```
+Config::load()
+  │
+  ├─► pricing::bundled_defaults()    hard-coded ~30 well-known models
+  ├─► pricing::load(data_dir)        overlay with local cache (models_cache.json)
+  └─► config.pricing (user overrides) applied last (highest priority)
+        │
+        └─► Config.effective_pricing: HashMap<model, [input_usd_per_1m, output_usd_per_1m]>
+
+App::reload()
+  └─► for each ModelRow:
+        [in_cost, out_cost] = config.model_pricing(&model)
+        input_cost_usd  = input_tokens  * in_cost  / 1_000_000
+        output_cost_usd = output_tokens * out_cost / 1_000_000
+        (cost_usd field = stored sync-time value, unchanged)
 ```
 
 ---
@@ -152,13 +173,19 @@ Timestamps can collide and clocks can drift. The source DB's own primary key
 (`message.id`) is globally unique within that source. We prefix it with the
 source name (`"opencode:abc123"`) to make it globally unique across sources.
 
-### Why does Copilot sync estimate tokens?
+### Why fetch pricing from models.dev instead of bundling a static table?
 
-VS Code Copilot Chat stores full prompt/response text in local JSON files
-(`%APPDATA%\Code\User\workspaceStorage\<hash>\chatSessions\<uuid>.json`)
-but does **not** include `input_tokens` or `output_tokens` fields. The adapter
-estimates tokens using a `chars / 4` heuristic -- a reasonable approximation
-for English text. Costs for Copilot records should be treated as estimates.
+Model pricing changes frequently (new models, price cuts). Fetching live data
+from models.dev keeps costs accurate without requiring a new release. The
+bundled defaults and local cache ensure the app remains functional offline.
+
+### Why are `input_cost_usd` / `output_cost_usd` computed at display time?
+
+Storing them in the DB would require re-running a migration every time pricing
+changes. Computing them in `App::reload()` from `effective_pricing` means the
+user can update `config.toml [pricing]` and see correct figures immediately,
+without touching the DB. The `cost_usd` column (sync-time total) remains as
+the authoritative stored value.
 
 ---
 
@@ -175,6 +202,8 @@ for English text. Costs for Copilot records should be treated as estimates.
 - **Transaction rollback**: All batch writes use `BEGIN`/`COMMIT` with automatic
   `ROLLBACK` on error to prevent partial writes.
 - **CDN pinning**: Chart.js is pinned to exact version 4.4.8 (not `@4` wildcard).
+- **Network isolation**: The only outbound request is to `https://models.dev/api.json`
+  during sync. No telemetry, no analytics, no other network calls.
 
 ---
 
@@ -202,3 +231,4 @@ for English text. Costs for Copilot records should be treated as estimates.
 | OpenCode plugin | Read `usage.db` from a separate process via SQLite WAL |
 | Multiple DB profiles | Add `--profile` flag to CLI; separate data dirs |
 | Cursor/Windsurf sync | New adapter in `src/sync/` following same pattern |
+| Zed sync | Once Zed exposes token counts in their DB |

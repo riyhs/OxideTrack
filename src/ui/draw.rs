@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use crate::app::{fmt_cost, fmt_tokens, App, TABS};
+use crate::config::Config;
 
 // ─── Palette ──────────────────────────────────────────────────────────────────
 
@@ -43,12 +44,9 @@ pub fn render(frame: &mut Frame, app: &App) {
 
 fn draw_title(frame: &mut Frame, _app: &App, area: Rect) {
     let title = Paragraph::new(Line::from(vec![
-        Span::styled(" 🦀 OxideTrack", Style::default().fg(C_ACCENT).bold()),
+        Span::styled(" OxideTrack", Style::default().fg(C_ACCENT).bold()),
         Span::styled(
-            format!(
-                "  v{}  |  OpenCode · Zed · Copilot",
-                env!("CARGO_PKG_VERSION")
-            ),
+            format!("  v{}  |  OpenCode", env!("CARGO_PKG_VERSION")),
             Style::default().fg(C_DIM),
         ),
     ]));
@@ -87,6 +85,7 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
         2 => draw_by_provider(frame, app, area),
         3 => draw_by_project(frame, app, area),
         4 => draw_timeline(frame, app, area),
+        5 => draw_settings(frame, app, area),
         _ => {}
     }
 }
@@ -224,7 +223,7 @@ fn draw_source_breakdown(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
     let header = Row::new([
-        "Model", "Provider", "Total", "Input", "Output", "Cost", "Reqs",
+        "Model", "Provider", "Tokens", "In Tkns", "Out Tkns", "In $", "Out $", "Total $", "Reqs",
     ])
     .style(Style::default().fg(C_ACCENT).bold())
     .bottom_margin(1);
@@ -239,6 +238,8 @@ fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
                 Cell::from(fmt_tokens(m.total_tokens)).style(Style::default().fg(C_GOOD)),
                 Cell::from(fmt_tokens(m.input_tokens)).style(Style::default().fg(C_DIM)),
                 Cell::from(fmt_tokens(m.output_tokens)).style(Style::default().fg(C_DIM)),
+                Cell::from(fmt_cost(m.input_cost_usd)).style(Style::default().fg(C_DIM)),
+                Cell::from(fmt_cost(m.output_cost_usd)).style(Style::default().fg(C_DIM)),
                 Cell::from(fmt_cost(m.cost_usd)).style(Style::default().fg(C_WARN)),
                 Cell::from(m.request_count.to_string()).style(Style::default().fg(C_DIM)),
             ])
@@ -246,13 +247,15 @@ fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
         .collect();
 
     let widths = [
-        Constraint::Percentage(28),
-        Constraint::Percentage(12),
-        Constraint::Percentage(10),
-        Constraint::Percentage(10),
-        Constraint::Percentage(10),
-        Constraint::Percentage(10),
-        Constraint::Percentage(8),
+        Constraint::Percentage(22), // Model
+        Constraint::Percentage(10), // Provider
+        Constraint::Percentage(8),  // Tokens
+        Constraint::Percentage(8),  // In Tkns
+        Constraint::Percentage(8),  // Out Tkns
+        Constraint::Percentage(9),  // In $
+        Constraint::Percentage(9),  // Out $
+        Constraint::Percentage(9),  // Total $
+        Constraint::Percentage(7),  // Reqs
     ];
 
     let title = format!(" By Model — {} ", app.current_range_label());
@@ -398,6 +401,161 @@ fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(C_WARN));
 
     frame.render_widget(cost_sparkline, chunks[1]);
+}
+
+// ─── Settings ─────────────────────────────────────────────────────────────────
+
+fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(0),    // settings list
+            Constraint::Length(5), // info + commands
+        ])
+        .split(area);
+
+    draw_settings_list(frame, app, chunks[0]);
+    draw_settings_info(frame, app, chunks[1]);
+}
+
+fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
+    let dirty_marker = if app.settings_dirty { " *" } else { "" };
+    let title = format!(" Settings{} ", dirty_marker);
+
+    // Build settings items: 0 = OpenCode toggle, 1 = Report path
+    let items: Vec<(String, String, &str)> = vec![
+        (
+            "OpenCode sync".to_string(),
+            if app.config.sources.opencode {
+                "[ON]".to_string()
+            } else {
+                "[OFF]".to_string()
+            },
+            "Source: OpenCode SQLite database",
+        ),
+        (
+            "Report path".to_string(),
+            app.config
+                .export_path
+                .clone()
+                .unwrap_or_else(|| "(default)".to_string()),
+            "HTML export file path",
+        ),
+    ];
+
+    let rows: Vec<Row> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, value, desc))| {
+            let is_selected = i == app.settings_selected;
+            let is_editing = is_selected && app.settings_editing;
+
+            let marker = if is_selected { "> " } else { "  " };
+
+            let display_value = if is_editing {
+                format!("{}|", app.settings_edit_buffer)
+            } else {
+                value.clone()
+            };
+
+            let label_style = if is_selected {
+                Style::default().fg(C_ACCENT).bold()
+            } else {
+                Style::default().fg(C_HEAD)
+            };
+
+            let value_style = if is_editing {
+                Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 72))
+            } else if value.contains("ON") {
+                Style::default().fg(C_GOOD)
+            } else if value.contains("OFF") || value.contains("N/A") {
+                Style::default().fg(C_DIM)
+            } else {
+                Style::default().fg(C_WARN)
+            };
+
+            Row::new(vec![
+                Cell::from(format!("{}{}", marker, label)).style(label_style),
+                Cell::from(display_value).style(value_style),
+                Cell::from(*desc).style(Style::default().fg(C_DIM)),
+            ])
+        })
+        .collect();
+
+    let widths = [
+        Constraint::Percentage(30),
+        Constraint::Percentage(25),
+        Constraint::Percentage(45),
+    ];
+
+    // Informational rows
+    let mut all_rows = rows;
+    all_rows.push(Row::new(vec![
+        Cell::from("  Zed sync").style(Style::default().fg(C_DIM)),
+        Cell::from("[N/A]").style(Style::default().fg(C_DIM)),
+        Cell::from("Not available (no token data in Zed's DB)").style(Style::default().fg(C_DIM)),
+    ]));
+    all_rows.push(Row::new(vec![
+        Cell::from("  Pricing source").style(Style::default().fg(C_DIM)),
+        Cell::from("models.dev").style(Style::default().fg(C_DIM)),
+        Cell::from("Auto-refreshed on sync; overrides in config.toml [pricing]")
+            .style(Style::default().fg(C_DIM)),
+    ]));
+
+    let header = Row::new(["Setting", "Value", "Description"])
+        .style(Style::default().fg(C_ACCENT).bold())
+        .bottom_margin(1);
+
+    let table = Table::new(all_rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .border_style(Style::default().fg(C_DIM)),
+    );
+
+    frame.render_widget(table, area);
+}
+
+fn draw_settings_info(frame: &mut Frame, app: &App, area: Rect) {
+    let config_path = Config::default_config_path();
+    let db_path = app.config.data_dir().join("usage.db");
+    let export_path = app.config.export_file_path();
+
+    let info_text = vec![
+        Line::from(vec![
+            Span::styled("  Config: ", Style::default().fg(C_DIM)),
+            Span::styled(
+                config_path.display().to_string(),
+                Style::default().fg(C_HEAD),
+            ),
+            Span::styled("  |  DB: ", Style::default().fg(C_DIM)),
+            Span::styled(db_path.display().to_string(), Style::default().fg(C_HEAD)),
+            Span::styled("  |  Export: ", Style::default().fg(C_DIM)),
+            Span::styled(
+                export_path.display().to_string(),
+                Style::default().fg(C_HEAD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  Space=toggle  Enter=edit  Esc=cancel  w=save  j/k=navigate  ",
+                Style::default().fg(C_DIM),
+            ),
+            Span::styled(
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                Style::default().fg(C_ACCENT),
+            ),
+        ]),
+    ];
+
+    let para = Paragraph::new(info_text).block(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(Style::default().fg(C_DIM)),
+    );
+
+    frame.render_widget(para, area);
 }
 
 // ─── Status bar ───────────────────────────────────────────────────────────────

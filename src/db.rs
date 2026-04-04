@@ -35,7 +35,12 @@ pub struct ModelRow {
     pub total_tokens: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// Total recorded cost (stored at sync time).
     pub cost_usd: f64,
+    /// Cost for input tokens at the current pricing rate (computed in App::reload).
+    pub input_cost_usd: f64,
+    /// Cost for output tokens at the current pricing rate (computed in App::reload).
+    pub output_cost_usd: f64,
     pub request_count: i64,
 }
 
@@ -234,6 +239,19 @@ impl Database {
         result
     }
 
+    /// Delete all records for a given source (e.g. "copilot").
+    /// Used when a source provides aggregated data that must be re-imported
+    /// from scratch rather than incrementally.
+    /// Returns how many records were deleted.
+    #[allow(dead_code)]
+    pub fn delete_source_records(&self, source: &str) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM usage_records WHERE source = ?1",
+            params![source],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn update_sync_state(&self, source: &str) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO sync_state (source, last_sync) VALUES (?1, ?2)",
@@ -307,6 +325,8 @@ impl Database {
                 input_tokens: row.get(3)?,
                 output_tokens: row.get(4)?,
                 cost_usd: row.get(5)?,
+                input_cost_usd: 0.0,  // populated by App::reload()
+                output_cost_usd: 0.0, // populated by App::reload()
                 request_count: row.get(6)?,
             })
         })?;

@@ -9,31 +9,46 @@ pub struct Config {
     #[serde(default)]
     pub sources: SourcesConfig,
 
-    /// Map of absolute directory path prefix → project name
+    /// Map of absolute directory path prefix -> project name
     /// e.g. "C:\\Users\\user\\dev\\myapp" = "My App"
     #[serde(default)]
     pub projects: HashMap<String, String>,
 
-    /// Token pricing per 1M tokens: model → [input_usd, output_usd]
-    #[serde(default = "default_pricing")]
+    /// Manual pricing overrides: model -> [input_usd_per_1m, output_usd_per_1m].
+    /// These override the values fetched from models.dev.
+    /// The full live pricing table is automatically cached in
+    /// `<data_dir>/models_cache.json` after each `oxtrack sync`.
+    #[serde(default)]
     pub pricing: HashMap<String, [f64; 2]>,
 
     /// Override the data storage directory
     pub data_dir: Option<PathBuf>,
+
+    /// Default export file path (used by TUI 'e' key)
+    #[serde(default = "default_export_path")]
+    pub export_path: Option<String>,
+
+    /// Effective (merged) pricing table: models.dev cache + bundled defaults,
+    /// with `pricing` overrides applied on top.
+    /// Not persisted to config.toml -- populated at load time.
+    #[serde(skip)]
+    effective_pricing: HashMap<String, [f64; 2]>,
+}
+
+fn default_export_path() -> Option<String> {
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourcesConfig {
     pub opencode: bool,
+    /// Zed AI does not expose token counts; sync is not available.
+    #[serde(default)]
     pub zed: bool,
-    /// VS Code Copilot Chat sessions (parses chat JSON files, estimates tokens)
-    pub copilot: bool,
     /// Custom OpenCode DB path override (auto-discovered if None)
     pub opencode_db: Option<PathBuf>,
-    /// Custom Zed DB path override
+    /// Custom Zed DB path override (reserved for future use)
     pub zed_db: Option<PathBuf>,
-    /// Custom Copilot chat sessions directory override
-    pub copilot_db: Option<PathBuf>,
 }
 
 impl Default for SourcesConfig {
@@ -41,48 +56,10 @@ impl Default for SourcesConfig {
         Self {
             opencode: true,
             zed: false,
-            copilot: false,
             opencode_db: None,
             zed_db: None,
-            copilot_db: None,
         }
     }
-}
-
-fn default_pricing() -> HashMap<String, [f64; 2]> {
-    let mut m = HashMap::new();
-    // Anthropic (per 1M tokens: input, output)
-    m.insert("claude-opus-4".into(), [15.0, 75.0]);
-    m.insert("claude-sonnet-4".into(), [3.0, 15.0]);
-    m.insert("claude-opus-4-5".into(), [15.0, 75.0]);
-    m.insert("claude-sonnet-4-5".into(), [3.0, 15.0]);
-    m.insert("claude-haiku-4-5".into(), [0.8, 4.0]);
-    m.insert("claude-3-5-sonnet".into(), [3.0, 15.0]);
-    m.insert("claude-3-5-haiku".into(), [0.8, 4.0]);
-    m.insert("claude-3-opus".into(), [15.0, 75.0]);
-    m.insert("claude-3-haiku".into(), [0.25, 1.25]);
-    // OpenAI
-    m.insert("gpt-4.1".into(), [2.0, 8.0]);
-    m.insert("gpt-4.1-mini".into(), [0.4, 1.6]);
-    m.insert("gpt-4.1-nano".into(), [0.1, 0.4]);
-    m.insert("gpt-4o".into(), [2.5, 10.0]);
-    m.insert("gpt-4o-mini".into(), [0.15, 0.6]);
-    m.insert("gpt-4-turbo".into(), [10.0, 30.0]);
-    m.insert("o1".into(), [15.0, 60.0]);
-    m.insert("o1-mini".into(), [3.0, 12.0]);
-    m.insert("o3".into(), [10.0, 40.0]);
-    m.insert("o3-mini".into(), [1.1, 4.4]);
-    m.insert("o4-mini".into(), [1.1, 4.4]);
-    // Google
-    m.insert("gemini-2.5-pro".into(), [1.25, 10.0]);
-    m.insert("gemini-2.5-flash".into(), [0.15, 0.6]);
-    m.insert("gemini-2.0-flash".into(), [0.1, 0.4]);
-    m.insert("gemini-1.5-pro".into(), [1.25, 5.0]);
-    m.insert("gemini-1.5-flash".into(), [0.075, 0.3]);
-    // DeepSeek
-    m.insert("deepseek-chat".into(), [0.27, 1.1]);
-    m.insert("deepseek-reasoner".into(), [0.55, 2.19]);
-    m
 }
 
 impl Config {
@@ -92,7 +69,7 @@ impl Config {
             None => Self::default_config_path(),
         };
 
-        if !config_path.exists() {
+        let mut cfg = if !config_path.exists() {
             let cfg = Config::default();
             // Write default config so user can edit it
             if let Some(parent) = config_path.parent() {
@@ -100,13 +77,27 @@ impl Config {
             }
             let toml = toml::to_string_pretty(&cfg)?;
             std::fs::write(&config_path, toml).ok();
-            return Ok(cfg);
+            cfg
+        } else {
+            let raw = std::fs::read_to_string(&config_path)
+                .with_context(|| format!("Cannot read config at {}", config_path.display()))?;
+            toml::from_str(&raw)
+                .with_context(|| format!("Invalid config at {}", config_path.display()))?
+        };
+
+        // Build effective pricing: bundled defaults < models.dev cache < user overrides.
+        // This way live data is used automatically, and the user can still override.
+        let mut effective = crate::pricing::bundled_defaults();
+        for (k, v) in crate::pricing::load(&cfg.data_dir()) {
+            effective.insert(k, v);
         }
+        // User overrides (from config.toml [pricing] table) take highest priority
+        for (k, v) in &cfg.pricing {
+            effective.insert(k.clone(), *v);
+        }
+        cfg.effective_pricing = effective;
 
-        let raw = std::fs::read_to_string(&config_path)
-            .with_context(|| format!("Cannot read config at {}", config_path.display()))?;
-
-        toml::from_str(&raw).with_context(|| format!("Invalid config at {}", config_path.display()))
+        Ok(cfg)
     }
 
     pub fn default_config_path() -> PathBuf {
@@ -125,6 +116,31 @@ impl Config {
 
     pub fn data_dir(&self) -> PathBuf {
         self.data_dir.clone().unwrap_or_else(Self::app_data_dir)
+    }
+
+    /// Returns the effective export file path.
+    /// Defaults to `report.html` in the data directory.
+    pub fn export_file_path(&self) -> PathBuf {
+        if let Some(ref p) = self.export_path {
+            PathBuf::from(p)
+        } else {
+            self.data_dir().join("report.html")
+        }
+    }
+
+    /// Save the current config to the config file.
+    pub fn save(&self, path: Option<&Path>) -> Result<()> {
+        let config_path = match path {
+            Some(p) => p.to_path_buf(),
+            None => Self::default_config_path(),
+        };
+        if let Some(parent) = config_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        let toml = toml::to_string_pretty(self)?;
+        std::fs::write(&config_path, toml)
+            .with_context(|| format!("Cannot write config to {}", config_path.display()))?;
+        Ok(())
     }
 
     /// Infer project name from a working-directory path.
@@ -161,32 +177,40 @@ impl Config {
             .map(|n| n.to_string())
     }
 
-    /// Calculate cost in USD for a given model and token counts.
-    pub fn calc_cost(&self, model: &str, input: i64, output: i64) -> f64 {
-        // Try exact match, then prefix match (e.g. "claude-sonnet" matches "claude-sonnet-4-5")
-        let pricing = self
-            .pricing
+    /// Return `[input_price, output_price]` per 1 M tokens for the given model.
+    ///
+    /// Uses prefix matching so `"claude-sonnet-4-5-20251001"` matches
+    /// `"claude-sonnet-4-5"` from the pricing table.
+    pub fn model_pricing(&self, model: &str) -> [f64; 2] {
+        self.effective_pricing
             .get(model)
             .or_else(|| {
-                self.pricing
+                self.effective_pricing
                     .keys()
                     .find(|k| model.starts_with(k.as_str()) || k.starts_with(model))
-                    .and_then(|k| self.pricing.get(k))
+                    .and_then(|k| self.effective_pricing.get(k))
             })
             .copied()
-            .unwrap_or([0.0, 0.0]);
+            .unwrap_or([0.0, 0.0])
+    }
 
-        (input as f64 / 1_000_000.0) * pricing[0] + (output as f64 / 1_000_000.0) * pricing[1]
+    /// Calculate total cost in USD for a given model and token counts.
+    pub fn calc_cost(&self, model: &str, input: i64, output: i64) -> f64 {
+        let [in_price, out_price] = self.model_pricing(model);
+        (input as f64 / 1_000_000.0) * in_price + (output as f64 / 1_000_000.0) * out_price
     }
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let defaults = crate::pricing::bundled_defaults();
         Self {
             sources: SourcesConfig::default(),
             projects: HashMap::new(),
-            pricing: default_pricing(),
+            pricing: HashMap::new(), // user overrides only; bundled defaults fill effective_pricing
             data_dir: None,
+            export_path: None,
+            effective_pricing: defaults,
         }
     }
 }
@@ -231,7 +255,7 @@ mod tests {
     #[test]
     fn test_calc_cost_exact_match() {
         let cfg = Config::default();
-        // claude-sonnet-4 is in the pricing map at [3.0, 15.0]
+        // claude-sonnet-4 is in bundled defaults at [3.0, 15.0]
         let cost = cfg.calc_cost("claude-sonnet-4", 1_000_000, 1_000_000);
         assert!((cost - 18.0).abs() < 0.01); // 3.0 + 15.0
     }
@@ -263,6 +287,29 @@ mod tests {
         let sources = SourcesConfig::default();
         assert!(sources.opencode);
         assert!(!sources.zed);
-        assert!(!sources.copilot);
+    }
+
+    #[test]
+    fn test_model_pricing_returns_both_prices() {
+        let cfg = Config::default();
+        let [input, output] = cfg.model_pricing("claude-sonnet-4");
+        assert!((input - 3.0).abs() < 0.01);
+        assert!((output - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_user_override_takes_precedence() {
+        let mut cfg = Config::default();
+        cfg.pricing.insert("claude-sonnet-4".into(), [99.0, 199.0]);
+        // rebuild effective_pricing manually (simulate load())
+        let mut effective = crate::pricing::bundled_defaults();
+        for (k, v) in &cfg.pricing {
+            effective.insert(k.clone(), *v);
+        }
+        cfg.effective_pricing = effective;
+
+        let [input, output] = cfg.model_pricing("claude-sonnet-4");
+        assert!((input - 99.0).abs() < 0.01);
+        assert!((output - 199.0).abs() < 0.01);
     }
 }

@@ -97,6 +97,109 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         return Ok(());
     }
 
+    // ── Settings editing mode ─────────────────────────────────────────────────
+    // When editing a text field in Settings, keys go to the edit buffer
+    if app.selected_tab == 5 && app.settings_editing {
+        match key.code {
+            KeyCode::Esc => {
+                app.settings_cancel_edit();
+                app.status = "Edit cancelled".into();
+            }
+            KeyCode::Enter => {
+                app.settings_confirm_edit();
+                app.status = "Value updated (press w to save)".into();
+            }
+            KeyCode::Backspace => {
+                app.settings_edit_buffer.pop();
+            }
+            KeyCode::Char(c) => {
+                app.settings_edit_buffer.push(c);
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+
+    // ── Settings tab navigation ───────────────────────────────────────────────
+    if app.selected_tab == 5 {
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
+            KeyCode::Tab | KeyCode::Right => app.next_tab(),
+            KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                if app.settings_selected < App::SETTINGS_COUNT - 1 {
+                    app.settings_selected += 1;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                app.settings_selected = app.settings_selected.saturating_sub(1);
+            }
+            KeyCode::Char(' ') => {
+                app.settings_toggle();
+                if app.settings_dirty {
+                    app.status = "Setting toggled (press w to save)".into();
+                }
+            }
+            KeyCode::Enter => {
+                if app.settings_start_edit() {
+                    app.status = "Editing... Enter=confirm  Esc=cancel".into();
+                }
+            }
+            KeyCode::Char('w') => match app.settings_save() {
+                Ok(()) => app.status = "Settings saved to config.toml".into(),
+                Err(e) => app.status = format!("Save error: {:#}", e),
+            },
+            // Allow tab number shortcuts from settings
+            KeyCode::Char('1') => {
+                app.selected_tab = 0;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('2') => {
+                app.selected_tab = 1;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('3') => {
+                app.selected_tab = 2;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('4') => {
+                app.selected_tab = 3;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('5') => {
+                app.selected_tab = 4;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('6') => {} // already on settings
+            KeyCode::Char('s') => {
+                app.status = "Syncing...".into();
+                let cfg = app.config.clone();
+                let db_arc = Arc::clone(&db);
+                let result = tokio::task::spawn_blocking(move || {
+                    let db = lock_db(&db_arc);
+                    crate::sync::sync_all(&cfg, &db)
+                })
+                .await;
+                match result {
+                    Ok(Ok(n)) => {
+                        let db = lock_db(&db);
+                        app.reload(&db);
+                        app.status = format!("Sync complete: {} new records", n);
+                        app.needs_clear = true;
+                    }
+                    Ok(Err(e)) => app.status = format!("Sync error: {:#}", e),
+                    Err(e) => app.status = format!("Task error: {:#}", e),
+                }
+            }
+            KeyCode::Char('?') => {
+                app.status = "Settings: j/k nav  Space toggle  Enter edit  w save  q quit".into();
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+
+    // ── Normal mode (tabs 0-4) ────────────────────────────────────────────────
     match key.code {
         // Quit
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
@@ -123,6 +226,9 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         KeyCode::Char('5') => {
             app.selected_tab = 4;
             app.table_state.select(Some(0));
+        }
+        KeyCode::Char('6') => {
+            app.selected_tab = 5;
         }
 
         // Table row navigation
@@ -168,10 +274,14 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         // Export
         KeyCode::Char('e') => {
             let days = app.current_days();
-            let output = std::path::PathBuf::from("report.html");
+            let output = app.config.export_file_path();
+            // Ensure parent directory exists
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
             let db = lock_db(&db);
             match export::build_report(&db, days).and_then(|r| export::write_html(&r, &output)) {
-                Ok(_) => app.status = format!("Exported → {}", output.display()),
+                Ok(_) => app.status = format!("Exported -> {}", output.display()),
                 Err(e) => app.status = format!("Export error: {:#}", e),
             }
         }
@@ -179,7 +289,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         // Help toggle
         KeyCode::Char('?') => {
             app.status =
-                "Keys: Tab/←→ tabs  ↑↓/jk rows  []/+- range  s sync  e export  q quit".into();
+                "Keys: Tab/1-6 tabs  j/k rows  []/+- range  s sync  e export  q quit".into();
         }
 
         _ => {}

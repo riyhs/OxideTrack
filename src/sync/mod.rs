@@ -1,4 +1,3 @@
-pub mod copilot;
 pub mod opencode;
 pub mod zed;
 
@@ -10,24 +9,28 @@ use crate::config::Config;
 use crate::db::{Database, UsageRecord};
 
 /// Run all enabled source syncs and return total new records inserted.
+///
+/// Also attempts to refresh the model pricing cache from models.dev (non-fatal).
 pub fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
+    // Refresh pricing cache from models.dev before syncing so cost calculations
+    // use up-to-date rates. Failure is non-fatal -- cached or bundled rates are used.
+    if let Err(e) = crate::pricing::refresh(&cfg.data_dir()) {
+        eprintln!("warn: could not refresh pricing from models.dev: {:#}", e);
+    }
+
     let mut total = 0usize;
 
     if cfg.sources.opencode {
-        if let Ok(n) = opencode::sync(cfg, db) {
-            total += n; // errors surface through the status bar in TUI; CLI sees the total
+        match opencode::sync(cfg, db) {
+            Ok(n) => total += n,
+            Err(e) => eprintln!("warn: OpenCode sync failed: {:#}", e),
         }
     }
 
     if cfg.sources.zed {
-        if let Ok(n) = zed::sync(cfg, db) {
-            total += n;
-        }
-    }
-
-    if cfg.sources.copilot {
-        if let Ok(n) = copilot::sync(cfg, db) {
-            total += n;
+        // Zed sync is disabled -- always returns an error explaining why
+        if let Err(e) = zed::sync(cfg, db) {
+            eprintln!("warn: {:#}", e);
         }
     }
 

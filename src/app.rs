@@ -8,6 +8,7 @@ pub const TABS: &[&str] = &[
     "By Provider",
     "By Project",
     "Timeline",
+    "Settings",
 ];
 
 /// Time-range presets shown on the Dashboard stat cards
@@ -33,6 +34,16 @@ pub struct App {
     pub projects: Vec<ProjectRow>,
     pub sources: Vec<SourceRow>,
     pub daily: Vec<DailyUsage>,
+
+    // Settings tab state
+    /// Currently selected settings item index (0-4)
+    pub settings_selected: usize,
+    /// Whether we're in editing mode for a text field
+    pub settings_editing: bool,
+    /// Buffer for the text being edited
+    pub settings_edit_buffer: String,
+    /// Whether settings have unsaved changes
+    pub settings_dirty: bool,
 
     // Status bar message
     pub status: String,
@@ -62,6 +73,10 @@ impl App {
             projects: Vec::new(),
             sources: Vec::new(),
             daily: Vec::new(),
+            settings_selected: 0,
+            settings_editing: false,
+            settings_edit_buffer: String::new(),
+            settings_dirty: false,
             status: "Press ? for help  |  s = sync  |  e = export  |  q = quit".into(),
             should_quit: false,
             needs_clear: false,
@@ -98,7 +113,17 @@ impl App {
 
         let days = RANGES[self.selected_range].1;
 
-        self.models = db.by_model(days).unwrap_or_default();
+        self.models = db
+            .by_model(days)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut m| {
+                let [in_price, out_price] = self.config.model_pricing(&m.model);
+                m.input_cost_usd = (m.input_tokens as f64 / 1_000_000.0) * in_price;
+                m.output_cost_usd = (m.output_tokens as f64 / 1_000_000.0) * out_price;
+                m
+            })
+            .collect();
         self.providers = db.by_provider(days).unwrap_or_default();
         self.projects = db.by_project(days).unwrap_or_default();
         self.sources = db.by_source(days).unwrap_or_default();
@@ -169,6 +194,57 @@ impl App {
             3 => self.projects.len(),
             _ => 0,
         }
+    }
+
+    // ── Settings ──────────────────────────────────────────────────────────────
+
+    /// Total number of editable settings items:
+    /// 0 = OpenCode sync toggle, 1 = Report path text field.
+    pub const SETTINGS_COUNT: usize = 2;
+
+    /// Toggle a boolean setting at the current index.
+    pub fn settings_toggle(&mut self) {
+        if self.settings_selected == 0 {
+            self.config.sources.opencode = !self.config.sources.opencode;
+            self.settings_dirty = true;
+        }
+        // item 1 (Report path) is a text field — use Enter, not Space
+    }
+
+    /// Begin editing a text field at the current index.
+    /// Returns false if the current item is not a text field.
+    pub fn settings_start_edit(&mut self) -> bool {
+        if self.settings_selected == 1 {
+            self.settings_edit_buffer = self.config.export_path.clone().unwrap_or_default();
+            self.settings_editing = true;
+            true
+        } else {
+            false // booleans use Space, not Enter
+        }
+    }
+
+    /// Cancel the current edit, discarding changes.
+    pub fn settings_cancel_edit(&mut self) {
+        self.settings_editing = false;
+        self.settings_edit_buffer.clear();
+    }
+
+    /// Confirm the current edit, writing the buffer value into config.
+    pub fn settings_confirm_edit(&mut self) {
+        let val = self.settings_edit_buffer.trim().to_string();
+        if self.settings_selected == 1 {
+            self.config.export_path = if val.is_empty() { None } else { Some(val) };
+            self.settings_dirty = true;
+        }
+        self.settings_editing = false;
+        self.settings_edit_buffer.clear();
+    }
+
+    /// Save the current config to disk.
+    pub fn settings_save(&mut self) -> anyhow::Result<()> {
+        self.config.save(None)?;
+        self.settings_dirty = false;
+        Ok(())
     }
 }
 

@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod db;
 mod export;
+mod pricing;
 mod sync;
 mod ui;
 
@@ -26,9 +27,9 @@ enum Commands {
     Sync,
     /// Export usage report to HTML
     Export {
-        /// Output file path
-        #[arg(short, long, default_value = "report.html")]
-        output: PathBuf,
+        /// Output file path (default: from config or data_dir/report.html)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
         /// Number of days to include (default: 30)
         #[arg(short, long, default_value = "30")]
         days: i64,
@@ -61,6 +62,10 @@ async fn main() -> Result<()> {
             println!("Done. {} new records.", count);
         }
         Commands::Export { output, days } => {
+            let output = output.unwrap_or_else(|| cfg.export_file_path());
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
             let report = export::build_report(&db, days)?;
             export::write_html(&report, &output)?;
             println!("Report written to {}", output.display());

@@ -1,6 +1,6 @@
 [package]
 name = "oxidetrack"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lightweight TUI for tracking AI token usage across OpenCode, Zed, and VS Code Copilot"
 authors = ["Riy"]
@@ -36,6 +36,9 @@ dirs = "5"
 
 # Async
 tokio = { version = "1", features = ["full"] }
+
+# HTTP client (for models.dev pricing API)
+ureq = { version = "2", features = ["json"] }
 
 [profile.release]
 opt-level = "z"

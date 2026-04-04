@@ -32,6 +32,10 @@ pub fn build_report(db: &Database, days: i64) -> Result<Report> {
 }
 
 pub fn write_html(r: &Report, output: &Path) -> Result<()> {
+    // Ensure parent directory exists
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let html = render_html(r);
     std::fs::write(output, html)?;
     Ok(())
@@ -43,12 +47,14 @@ fn render_html(r: &Report) -> String {
         .iter()
         .map(|m| {
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&m.model),
                 esc(&m.provider),
                 fmt_tokens(m.total_tokens),
                 fmt_tokens(m.input_tokens),
                 fmt_tokens(m.output_tokens),
+                fmt_cost(m.input_cost_usd),
+                fmt_cost(m.output_cost_usd),
                 fmt_cost(m.cost_usd),
             )
         })
@@ -172,7 +178,7 @@ fn render_html(r: &Report) -> String {
   <div class="section">
     <h2>By Model</h2>
     <table>
-      <thead><tr><th>Model</th><th>Provider</th><th>Total</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead>
+      <thead><tr><th>Model</th><th>Provider</th><th>Total</th><th>Input</th><th>Output</th><th>In $</th><th>Out $</th><th>Cost</th></tr></thead>
       <tbody>{model_rows}</tbody>
     </table>
   </div>
