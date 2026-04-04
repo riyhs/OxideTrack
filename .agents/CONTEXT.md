@@ -48,7 +48,7 @@ None.
 | 2026-04-04 | Manual BEGIN/COMMIT over transaction()             | rusqlite transaction() needs &mut self; our API uses &self                                           |
 | 2026-04-04 | Chart.js pinned to 4.4.8                           | jsdelivr warns against SRI with wildcard version URLs                                                |
 | 2026-04-04 | Removed Copilot/GitHub API adapter                 | No reliable token count data; char/4 heuristic unreliable                                            |
-| 2026-04-04 | Pricing from models.dev/api.json                   | Live data > bundled table; cache + defaults ensure offline use                                       |
+| 2026-04-04 | Pricing from models.dev/api.json                   | Live data > cache; $0.00 until first successful sync                                       |
 | 2026-04-04 | input/output_cost_usd at display time              | Avoids DB migration on price changes; user overrides apply instantly                                 |
 | 2026-04-04 | source_session_id separate from session_id         | session_id is dedup key ("opencode:<msg_id>"); source_session_id is OpenCode session FK for grouping |
 | 2026-04-04 | cache tokens stored but not shown in By Model      | Reserved for future UI; suppressed via #[allow(dead_code)]                                           |
@@ -99,22 +99,22 @@ None.
 
 Fallback chain (lowest → highest priority):
 
-1. `pricing::bundled_defaults()` -- ~30 well-known models hard-coded
-2. `pricing::load(data_dir)` -- `models_cache.json` from previous sync
-3. `config.toml [pricing]` -- user overrides (always win)
+1. `pricing::load(data_dir)` -- `models_cache.json` from previous sync
+2. `config.toml [pricing]` -- user overrides (always win)
+3. $0.00 for all models until a successful sync populates the cache
 
 `pricing::refresh(data_dir)` is called at the top of `sync_all()` to fetch
 fresh data and update the cache.
 
 ## Test Coverage
 
-34 tests passing:
+33 tests passing:
 
 - `config::tests` -- pricing, project resolution, normalise_provider
 - `db::tests` -- open, insert, dedup, summary, models, projects, daily_costs, recalculate
 - `sync::tests` -- normalise_provider (7 tests for all provider patterns)
 - `app::tests` -- fmt_tokens, fmt_cost, fmt_duration formatting
-- `pricing::tests` -- bundled_defaults not empty, load returns empty when no cache, cache round-trip
+- `pricing::tests` -- load returns empty when no cache, cache round-trip
 
 ---
 

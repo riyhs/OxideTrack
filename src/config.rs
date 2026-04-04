@@ -28,8 +28,8 @@ pub struct Config {
     #[serde(default = "default_export_path")]
     pub export_path: Option<String>,
 
-    /// Effective (merged) pricing table: models.dev cache + bundled defaults,
-    /// with `pricing` overrides applied on top.
+    /// Effective (merged) pricing table: models.dev cache with `pricing`
+    /// overrides applied on top.
     /// Not persisted to config.toml -- populated at load time.
     #[serde(skip)]
     effective_pricing: HashMap<String, [f64; 2]>,

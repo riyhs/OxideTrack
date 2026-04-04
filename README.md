@@ -154,7 +154,7 @@ opencode = true    # reads from OpenCode's SQLite DB
 [pricing]
 # User overrides for model pricing (USD per 1M tokens: [input, output]).
 # Models not listed here use live pricing fetched from models.dev,
-# falling back to a local cache, then bundled defaults.
+# falling back to a local cache.
 # Add custom or fine-tuned models here:
 "my-fine-tuned-model" = [5.0, 15.0]
 ```
@@ -278,7 +278,7 @@ src/
   config.rs            Config loading, pricing, project mapping
   db.rs                SQLite aggregation database (all SQL lives here)
   export.rs            HTML report builder
-  pricing.rs           models.dev pricing fetch, cache, and bundled defaults
+  pricing.rs           models.dev pricing fetch and cache
   app.rs               TUI application state
   sync/
     mod.rs             sync_all() orchestrator
@@ -313,7 +313,7 @@ Contributions are welcome. Please:
 - [x] OpenCode SQLite sync (incremental, deduplicated)
 - [x] TUI dashboard with 7 tabs (Dashboard, By Model, By Provider, By Project, Timeline, Sessions, Settings)
 - [x] 5 time ranges (1 day, 7 days, 30 days, 90 days, 1 year)
-- [x] Live pricing from models.dev with local cache and bundled defaults
+- [x] Live pricing from models.dev with local cache
 - [x] HTML export with interactive Chart.js charts
 - [x] CSV export
 - [x] Interactive Settings tab (toggle sources, edit export path, add price overrides, reset DB)

@@ -13,7 +13,7 @@ use crate::db::{Database, UsageRecord};
 /// Also attempts to refresh the model pricing cache from models.dev (non-fatal).
 pub fn sync_all(cfg: &Config, db: &Database) -> Result<usize> {
     // Refresh pricing cache from models.dev before syncing so cost calculations
-    // use up-to-date rates. Failure is non-fatal -- cached or bundled rates are used.
+    // use up-to-date rates. Failure is non-fatal -- cached rates are used.
     if let Err(e) = crate::pricing::refresh(&cfg.data_dir()) {
         eprintln!("warn: could not refresh pricing from models.dev: {:#}", e);
     }
