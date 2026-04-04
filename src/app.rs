@@ -270,6 +270,13 @@ impl App {
                 self.settings_dirty = true;
             }
             3 => {
+                // Execute pending delete confirmation (triggered by Enter when not editing)
+                if let Some(model_name) = self.settings_delete_price_pending.take() {
+                    self.config.remove_price_override(&model_name);
+                    self.settings_dirty = true;
+                    return None;
+                }
+
                 let val = val.trim().to_string();
                 // Handle delete command
                 if let Some(model_name) = val.strip_prefix("delete:") {
