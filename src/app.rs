@@ -260,7 +260,7 @@ impl App {
                 self.config.export_path = if val.is_empty() { None } else { Some(val) };
                 self.settings_dirty = true;
             }
-            2 => {
+            3 => {
                 // Parse "model:input_per_1m:output_per_1m"
                 let parts: Vec<&str> = val.splitn(3, ':').collect();
                 if parts.len() != 3 {
