@@ -12,12 +12,13 @@ Displays a Ratatui dashboard with HTML export. Pricing fetched live from models.
 
 ## State
 
-**Status:** Feature-complete MVP -- OpenCode sync working, models.dev pricing, 33 tests passing
+**Status:** Feature-complete -- 7 new features shipped; 34 tests passing
 **Branch:** main | **Worktree:** ./
-**Last completed:** Removed Copilot/GitHub adapters; added models.dev pricing (fetch/cache/bundle);
-added `input_cost_usd`/`output_cost_usd` to ModelRow (computed at display time); updated Settings
-tab to 2 items; added In $/Out $ columns to By Model TUI and HTML export; updated all docs.
-**Next:** Budget alerts, CSV export, auto-sync daemon, Zed sync (once Zed exposes token counts)
+**Last completed:** Sessions tab (tab 6), CSV export (`c` key + `--csv` flag), hourly heatmap
+sparkline in Timeline, Avg/Req column in By Model, cache token extraction from OpenCode,
+`source_session_id` column for session grouping, `fmt_duration` helper, `write_csv()` in
+export.rs. Settings shifts to tab 7, `'6'` = Sessions, `'7'` = Settings.
+**Next:** Budget alerts, Zed sync (once Zed exposes token counts), auto-sync on startup daemon
 
 ## Blockers
 
@@ -43,6 +44,8 @@ None.
 | 2026-04-04 | Removed Copilot/GitHub API adapter | No reliable token count data; char/4 heuristic unreliable  |
 | 2026-04-04 | Pricing from models.dev/api.json  | Live data > bundled table; cache + defaults ensure offline use |
 | 2026-04-04 | input/output_cost_usd at display time | Avoids DB migration on price changes; user overrides apply instantly |
+| 2026-04-04 | source_session_id separate from session_id | session_id is dedup key ("opencode:<msg_id>"); source_session_id is OpenCode session FK for grouping |
+| 2026-04-04 | cache tokens stored but not shown in By Model | Reserved for future UI; suppressed via #[allow(dead_code)] |
 
 ## Architecture Notes
 
@@ -52,8 +55,20 @@ None.
 - Sync adapters use fallback schema pattern for tolerance
 - HTML export uses Chart.js 4.4.8 via CDN, no local assets
 - Security: HTML/JS escaping, SQL param validation, mutex recovery, transaction rollback
-- 33 unit tests across config, db, sync, app, pricing modules
+- 34 unit tests across config, db, sync, app, pricing modules
 - Only outbound network call: `https://models.dev/api.json` during sync
+
+## Tabs (index → label → shortcut)
+
+| Index | Label      | Key |
+| ----- | ---------- | --- |
+| 0     | Dashboard  | 1   |
+| 1     | By Model   | 2   |
+| 2     | By Provider| 3   |
+| 3     | By Project | 4   |
+| 4     | Timeline   | 5   |
+| 5     | Sessions   | 6   |
+| 6     | Settings   | 7   |
 
 ## Sync Adapters
 
@@ -74,13 +89,13 @@ fresh data and update the cache.
 
 ## Test Coverage
 
-33 tests passing:
+34 tests passing:
 - `config::tests` -- pricing, project resolution, normalise_provider
 - `db::tests` -- open, insert, dedup, summary, models, projects, daily_costs, recalculate
 - `sync::tests` -- normalise_provider (7 tests for all provider patterns)
-- `app::tests` -- fmt_tokens, fmt_cost formatting
+- `app::tests` -- fmt_tokens, fmt_cost, fmt_duration formatting
 - `pricing::tests` -- bundled_defaults not empty, load returns empty when no cache, cache round-trip
 
 ---
 
-_Updated: 2026-04-04 (removed Copilot adapter, added models.dev pricing, In$/Out$ columns, updated all docs)_
+_Updated: 2026-04-04 (Sessions tab, CSV export, hourly heatmap, Avg/Req column, cache tokens, source_session_id)_
