@@ -819,12 +819,13 @@ mod tests {
         record.cost_usd = 0.0;
         db.insert_records(&[record]).unwrap();
 
-        let cfg = crate::config::Config::default();
+        let mut cfg = crate::config::Config::default();
+        cfg.add_price_override("gpt-4o".into(), 2.5, 10.0);
         let updated = db.recalculate_costs(&cfg).unwrap();
         assert_eq!(updated, 1);
 
         // Verify the cost was updated (gpt-4o: 2.5 input + 10.0 output per 1M)
         let summary = db.summary(365).unwrap();
-        assert!(summary.cost_usd > 0.0);
+        assert!((summary.cost_usd - 7.5).abs() < 0.01); // 2.5 + 5.0
     }
 }

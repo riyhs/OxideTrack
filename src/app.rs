@@ -234,7 +234,7 @@ impl App {
                 self.settings_editing = true;
                 true
             }
-            2 => {
+            3 => {
                 self.settings_edit_buffer = String::new();
                 self.settings_editing = true;
                 true

@@ -44,7 +44,7 @@ src/
   config.rs        Config struct. Loads TOML. Knows pricing + project mapping.
   db.rs            Aggregation DB. All SQL lives here. UsageRecord is the core type.
   export.rs        HTML + CSV report builder. No external deps (Chart.js via CDN).
-  pricing.rs       models.dev pricing fetch, cache, and bundled defaults.
+  pricing.rs       models.dev pricing fetch and cache.
   app.rs           TUI App state. fmt_tokens / fmt_cost helpers. 7 tabs.
   sync/
     mod.rs         sync_all() orchestrator. inspect_schema() helper.

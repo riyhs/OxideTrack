@@ -734,7 +734,24 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
         },
         SettingsItem {
             label: "Price override".to_string(),
-            value: "(Enter to add)".to_string(),
+            value: {
+                let overrides: Vec<String> = app
+                    .config
+                    .pricing
+                    .iter()
+                    .map(|(m, [i, o])| format!("{} [{}/{}]", m, i, o))
+                    .collect();
+                if overrides.is_empty() {
+                    "(None)".to_string()
+                } else {
+                    let joined = overrides.join(", ");
+                    if joined.len() > 40 {
+                        format!("{}...", &joined[..37])
+                    } else {
+                        joined
+                    }
+                }
+            },
             desc: "model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0",
         },
     ];

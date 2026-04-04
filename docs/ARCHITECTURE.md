@@ -137,8 +137,7 @@ oxtrack  (or oxtrack dashboard)
 ```
 Config::load()
   │
-  ├─► pricing::bundled_defaults()    hard-coded ~30 well-known models
-  ├─► pricing::load(data_dir)        overlay with local cache (models_cache.json)
+  ├─► pricing::load(data_dir)        load from local cache (models_cache.json)
   └─► config.pricing (user overrides) applied last (highest priority)
         │
         └─► Config.effective_pricing: HashMap<model, [input_usd_per_1m, output_usd_per_1m]>
@@ -183,7 +182,8 @@ source name (`"opencode:abc123"`) to make it globally unique across sources.
 
 Model pricing changes frequently (new models, price cuts). Fetching live data
 from models.dev keeps costs accurate without requiring a new release. The
-bundled defaults and local cache ensure the app remains functional offline.
+local cache ensures the app remains functional offline. Until a successful
+sync, all models show $0.00 cost.
 
 ### Why are `input_cost_usd` / `output_cost_usd` computed at display time?
 

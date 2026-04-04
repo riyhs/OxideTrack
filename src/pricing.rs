@@ -10,7 +10,7 @@
 //! ## Fallback chain
 //! 1. Live fetch from `https://models.dev/api.json`
 //! 2. Local cache file (used when network unavailable)
-//! 3. Bundled defaults (hard-coded well-known models)
+//! 3. $0.00 for all models until a successful sync populates the cache
 //!
 //! ## Usage
 //! * Call [`refresh`] once during `sync_all()` to keep the cache fresh.
@@ -103,7 +103,6 @@ pub fn refresh(data_dir: &Path) -> Result<HashMap<String, [f64; 2]>> {
 /// Load the pricing cache from disk.
 ///
 /// Returns an empty map if the cache does not exist or cannot be parsed.
-/// In both cases the caller should fall back to [`bundled_defaults`].
 pub fn load(data_dir: &Path) -> HashMap<String, [f64; 2]> {
     let path = cache_path(data_dir);
     let Ok(content) = std::fs::read_to_string(&path) else {
@@ -112,59 +111,9 @@ pub fn load(data_dir: &Path) -> HashMap<String, [f64; 2]> {
     serde_json::from_str(&content).unwrap_or_default()
 }
 
-/// Hard-coded pricing for well-known models, used when neither the live API
-/// nor a local cache is available.  Values are USD per 1 M tokens.
-pub fn bundled_defaults() -> HashMap<String, [f64; 2]> {
-    let mut m: HashMap<String, [f64; 2]> = HashMap::new();
-    // Anthropic
-    m.insert("claude-opus-4".into(), [15.0, 75.0]);
-    m.insert("claude-sonnet-4".into(), [3.0, 15.0]);
-    m.insert("claude-opus-4-5".into(), [15.0, 75.0]);
-    m.insert("claude-sonnet-4-5".into(), [3.0, 15.0]);
-    m.insert("claude-haiku-4-5".into(), [0.8, 4.0]);
-    m.insert("claude-3-7-sonnet".into(), [3.0, 15.0]);
-    m.insert("claude-3-5-sonnet".into(), [3.0, 15.0]);
-    m.insert("claude-3-5-haiku".into(), [0.8, 4.0]);
-    m.insert("claude-3-opus".into(), [15.0, 75.0]);
-    m.insert("claude-3-haiku".into(), [0.25, 1.25]);
-    // OpenAI
-    m.insert("gpt-4.1".into(), [2.0, 8.0]);
-    m.insert("gpt-4.1-mini".into(), [0.4, 1.6]);
-    m.insert("gpt-4.1-nano".into(), [0.1, 0.4]);
-    m.insert("gpt-4o".into(), [2.5, 10.0]);
-    m.insert("gpt-4o-mini".into(), [0.15, 0.6]);
-    m.insert("gpt-4-turbo".into(), [10.0, 30.0]);
-    m.insert("o1".into(), [15.0, 60.0]);
-    m.insert("o1-mini".into(), [3.0, 12.0]);
-    m.insert("o3".into(), [10.0, 40.0]);
-    m.insert("o3-mini".into(), [1.1, 4.4]);
-    m.insert("o4-mini".into(), [1.1, 4.4]);
-    // Google
-    m.insert("gemini-2.5-pro".into(), [1.25, 10.0]);
-    m.insert("gemini-2.5-flash".into(), [0.15, 0.6]);
-    m.insert("gemini-2.0-flash".into(), [0.1, 0.4]);
-    m.insert("gemini-1.5-pro".into(), [1.25, 5.0]);
-    m.insert("gemini-1.5-flash".into(), [0.075, 0.3]);
-    // DeepSeek
-    m.insert("deepseek-chat".into(), [0.27, 1.1]);
-    m.insert("deepseek-reasoner".into(), [0.55, 2.19]);
-    // Mistral
-    m.insert("mistral-large".into(), [2.0, 6.0]);
-    m.insert("mistral-small".into(), [0.1, 0.3]);
-    m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_bundled_defaults_not_empty() {
-        let d = bundled_defaults();
-        assert!(!d.is_empty());
-        assert!(d.contains_key("claude-sonnet-4"));
-        assert!(d.contains_key("gpt-4o"));
-    }
 
     #[test]
     fn test_load_returns_empty_when_no_cache() {

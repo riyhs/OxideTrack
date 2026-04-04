@@ -21,7 +21,7 @@ clear picture of your actual spend across models and projects:
 - **Single binary** (~3 MB), no runtime dependencies.
 - **Works over SSH** -- plain terminal, no browser needed.
 - **HTML export** for sharing reports (with interactive Chart.js charts).
-- **Live pricing** -- fetches model costs from [models.dev](https://models.dev/) on each sync, with a local cache fallback and bundled defaults.
+- **Live pricing** -- fetches model costs from [models.dev](https://models.dev/) on each sync, with a local cache fallback.
 
 ---
 
@@ -169,7 +169,7 @@ Fallback chain:
 
 1. Live fetch from `https://models.dev/api.json`
 2. Local cache file
-3. Bundled defaults (covers ~30 popular Anthropic, OpenAI, Google, DeepSeek, and Mistral models)
+3. $0.00 for all models until a successful sync populates the cache
 
 User overrides in `config.toml [pricing]` always take precedence over all three.
 

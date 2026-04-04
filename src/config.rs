@@ -85,9 +85,8 @@ impl Config {
                 .with_context(|| format!("Invalid config at {}", config_path.display()))?
         };
 
-        // Build effective pricing: bundled defaults < models.dev cache < user overrides.
-        // This way live data is used automatically, and the user can still override.
-        let mut effective = crate::pricing::bundled_defaults();
+        // Build effective pricing: models.dev cache < user overrides.
+        let mut effective = HashMap::new();
         for (k, v) in crate::pricing::load(&cfg.data_dir()) {
             effective.insert(k, v);
         }
@@ -212,14 +211,13 @@ impl Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let defaults = crate::pricing::bundled_defaults();
         Self {
             sources: SourcesConfig::default(),
             projects: HashMap::new(),
-            pricing: HashMap::new(), // user overrides only; bundled defaults fill effective_pricing
+            pricing: HashMap::new(),
             data_dir: None,
             export_path: None,
-            effective_pricing: defaults,
+            effective_pricing: HashMap::new(),
         }
     }
 }
@@ -262,22 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn test_calc_cost_exact_match() {
-        let cfg = Config::default();
-        // claude-sonnet-4 is in bundled defaults at [3.0, 15.0]
-        let cost = cfg.calc_cost("claude-sonnet-4", 1_000_000, 1_000_000);
-        assert!((cost - 18.0).abs() < 0.01); // 3.0 + 15.0
-    }
-
-    #[test]
-    fn test_calc_cost_prefix_match() {
-        let cfg = Config::default();
-        // "claude-sonnet-4-5-20251001" should match "claude-sonnet-4-5" prefix
-        let cost = cfg.calc_cost("claude-sonnet-4-5-20251001", 1_000_000, 0);
-        assert!(cost > 0.0, "Prefix match should find pricing");
-    }
-
-    #[test]
     fn test_calc_cost_unknown_model() {
         let cfg = Config::default();
         let cost = cfg.calc_cost("unknown-model-xyz", 1_000_000, 1_000_000);
@@ -299,23 +281,19 @@ mod tests {
     }
 
     #[test]
-    fn test_model_pricing_returns_both_prices() {
+    fn test_model_pricing_returns_zero_when_no_cache() {
         let cfg = Config::default();
         let [input, output] = cfg.model_pricing("claude-sonnet-4");
-        assert!((input - 3.0).abs() < 0.01);
-        assert!((output - 15.0).abs() < 0.01);
+        assert!((input - 0.0).abs() < 0.01);
+        assert!((output - 0.0).abs() < 0.01);
     }
 
     #[test]
     fn test_user_override_takes_precedence() {
         let mut cfg = Config::default();
         cfg.pricing.insert("claude-sonnet-4".into(), [99.0, 199.0]);
-        // rebuild effective_pricing manually (simulate load())
-        let mut effective = crate::pricing::bundled_defaults();
-        for (k, v) in &cfg.pricing {
-            effective.insert(k.clone(), *v);
-        }
-        cfg.effective_pricing = effective;
+        cfg.effective_pricing
+            .insert("claude-sonnet-4".into(), [99.0, 199.0]);
 
         let [input, output] = cfg.model_pricing("claude-sonnet-4");
         assert!((input - 99.0).abs() < 0.01);
