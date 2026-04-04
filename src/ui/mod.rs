@@ -222,8 +222,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                         }
                     }
                     _ => {
-                        if app.settings_delete_price_pending.is_some()
-                            && app.settings_selected == 3
+                        if app.settings_delete_price_pending.is_some() && app.settings_selected == 3
                         {
                             if let Some(err) = app.settings_confirm_edit() {
                                 app.status = format!("Error: {}", err);
