@@ -71,10 +71,10 @@ async fn main() -> Result<()> {
             }
             if csv {
                 let csv_path = output.with_extension("csv");
-                export::write_csv(&db, days, &csv_path)?;
+                export::write_csv(&db, &cfg, days, &csv_path)?;
                 println!("CSV written to {}", csv_path.display());
             } else {
-                let report = export::build_report(&db, days)?;
+                let report = export::build_report(&db, &cfg, days)?;
                 export::write_html(&report, &output)?;
                 println!("Report written to {}", output.display());
             }

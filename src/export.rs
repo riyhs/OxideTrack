@@ -2,6 +2,7 @@ use anyhow::Result;
 use std::path::Path;
 
 use crate::app::{fmt_cost, fmt_tokens};
+use crate::config::Config;
 use crate::db::{Database, ModelRow, ProjectRow, ProviderRow, UsageSummary};
 
 pub struct Report {
@@ -16,13 +17,21 @@ pub struct Report {
     pub daily_costs: Vec<f64>,
 }
 
-pub fn build_report(db: &Database, days: i64) -> Result<Report> {
+pub fn build_report(db: &Database, cfg: &Config, days: i64) -> Result<Report> {
     let daily = db.daily_usage(days)?;
+    let mut models = db.by_model(days)?;
+    // Populate input_cost_usd / output_cost_usd using current pricing (same
+    // logic as App::reload so HTML export shows correct per-direction costs).
+    for m in &mut models {
+        let [in_p, out_p] = cfg.model_pricing(&m.model);
+        m.input_cost_usd = (m.input_tokens as f64 / 1_000_000.0) * in_p;
+        m.output_cost_usd = (m.output_tokens as f64 / 1_000_000.0) * out_p;
+    }
     Ok(Report {
         generated_at: chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
         days,
         summary: db.summary(days)?,
-        models: db.by_model(days)?,
+        models,
         providers: db.by_provider(days)?,
         projects: db.by_project(days)?,
         daily_labels: daily.iter().map(|d| d.date[5..].to_string()).collect(), // MM-DD
@@ -44,8 +53,9 @@ pub fn write_html(r: &Report, output: &Path) -> Result<()> {
 /// Write raw usage records as a CSV file.
 ///
 /// Columns: `recorded_at,source,provider,model,project,input_tokens,output_tokens,
-///           cache_read_tokens,cache_write_tokens,cost_usd,source_session_id`
-pub fn write_csv(db: &Database, days: i64, output: &Path) -> Result<()> {
+///           cache_read_tokens,cache_write_tokens,cost_usd,input_cost_usd,output_cost_usd,
+///           source_session_id`
+pub fn write_csv(db: &Database, cfg: &Config, days: i64, output: &Path) -> Result<()> {
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -54,10 +64,15 @@ pub fn write_csv(db: &Database, days: i64, output: &Path) -> Result<()> {
 
     let mut csv = String::from(
         "recorded_at,source,provider,model,project,input_tokens,output_tokens,\
-         cache_read_tokens,cache_write_tokens,cost_usd,source_session_id\n",
+         cache_read_tokens,cache_write_tokens,cost_usd,input_cost_usd,output_cost_usd,\
+         source_session_id\n",
     );
 
     for r in &records {
+        let [in_p, out_p] = cfg.model_pricing(&r.model);
+        let input_cost = (r.input_tokens as f64 / 1_000_000.0) * in_p;
+        let output_cost = (r.output_tokens as f64 / 1_000_000.0) * out_p;
+
         csv.push_str(&csv_field(&r.recorded_at));
         csv.push(',');
         csv.push_str(&csv_field(&r.source));
@@ -77,6 +92,10 @@ pub fn write_csv(db: &Database, days: i64, output: &Path) -> Result<()> {
         csv.push_str(&r.cache_write_tokens.to_string());
         csv.push(',');
         csv.push_str(&format!("{:.8}", r.cost_usd));
+        csv.push(',');
+        csv.push_str(&format!("{:.8}", input_cost));
+        csv.push(',');
+        csv.push_str(&format!("{:.8}", output_cost));
         csv.push(',');
         csv.push_str(&csv_field(r.source_session_id.as_deref().unwrap_or("")));
         csv.push('\n');

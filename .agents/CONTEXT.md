@@ -12,13 +12,18 @@ Displays a Ratatui dashboard with HTML export. Pricing fetched live from models.
 
 ## State
 
-**Status:** Feature-complete -- 7 new features shipped; 34 tests passing
+**Status:** Feature-complete — v0.2.2 + Timeline axis fix; 34 tests passing, clippy clean
 **Branch:** main | **Worktree:** ./
-**Last completed:** Sessions tab (tab 6), CSV export (`c` key + `--csv` flag), hourly heatmap
-sparkline in Timeline, Avg/Req column in By Model, cache token extraction from OpenCode,
-`source_session_id` column for session grouping, `fmt_duration` helper, `write_csv()` in
-export.rs. Settings shifts to tab 7, `'6'` = Sessions, `'7'` = Settings.
-**Next:** Budget alerts, Zed sync (once Zed exposes token counts), auto-sync on startup daemon
+**Last completed (2026-04-04 session 4):**
+- Timeline sparkline axis label positioning corrected:
+  - `daily_usage()` pre-fills the full date range with zeros so n_bars == days and sparkline fills proportionally
+  - `format_axis_labels()` takes `n_bars` param; labels positioned at actual bar columns (`1 + bar_index`)
+  - `format_hourly_axis_labels()` rewritten; labels at exact bar cols: 0h→1, 6h→7, 12h→13, 18h→19, 23h→24
+- Timezone: `date(recorded_at, 'localtime')` and `strftime('%H', recorded_at, 'localtime')` for local wall-clock times
+- UTC offset label appended to all three Timeline chart titles (e.g. "UTC+7", "UTC-5", "UTC")
+- `test_daily_usage` updated to assert `daily.len() == 365` and check `daily.last().total_tokens`
+
+**Next:** Budget alerts, Zed sync (once Zed exposes token counts)
 
 ## Blockers
 
@@ -46,6 +51,9 @@ None.
 | 2026-04-04 | input/output_cost_usd at display time | Avoids DB migration on price changes; user overrides apply instantly |
 | 2026-04-04 | source_session_id separate from session_id | session_id is dedup key ("opencode:<msg_id>"); source_session_id is OpenCode session FK for grouping |
 | 2026-04-04 | cache tokens stored but not shown in By Model | Reserved for future UI; suppressed via #[allow(dead_code)] |
+| 2026-04-04 | add_price_override updates both pricing maps | immediate effect without TUI restart |
+| 2026-04-04 | settings_confirm_edit returns Option<&'static str> | allows caller to display error in status bar |
+| 2026-04-04 | startup sync via spawn_blocking + JoinHandle poll | non-blocking; polled each event loop tick via is_finished() |
 
 ## Architecture Notes
 
@@ -69,6 +77,15 @@ None.
 | 4     | Timeline   | 5   |
 | 5     | Sessions   | 6   |
 | 6     | Settings   | 7   |
+
+## Settings Items (index → label → interaction)
+
+| Index | Label          | Interaction                                  |
+| ----- | -------------- | -------------------------------------------- |
+| 0     | OpenCode sync  | Space to toggle                              |
+| 1     | Report path    | Enter to edit text field                     |
+| 2     | Price override | Enter to enter model:in:out, updates config  |
+| 3     | Reset DB       | Enter (arm) → Enter again (execute), Esc=cancel |
 
 ## Sync Adapters
 
@@ -98,4 +115,8 @@ fresh data and update the cache.
 
 ---
 
-_Updated: 2026-04-04 (Sessions tab, CSV export, hourly heatmap, Avg/Req column, cache tokens, source_session_id)_
+| 2026-04-04 | Timeline axis labels use bar-column positioning | Labels distributed across widget width were wrong; now placed at `1 + bar_index` matching Sparkline's left-aligned 1-char-per-point rendering |
+| 2026-04-04 | daily_usage() pre-fills all days in range | Sparse SQL results left most bars at col ~1-10 while labels spanned full width |
+| 2026-04-04 | SQLite 'localtime' modifier for date/hour grouping | UTC dates/hours were misleading for users outside UTC |
+
+_Updated: 2026-04-04 (Timeline axis fix: bar-position labels, localtime, UTC offset in titles)_

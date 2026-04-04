@@ -42,7 +42,7 @@ pub struct App {
     pub hourly: Vec<HourlyBucket>,
 
     // Settings tab state
-    /// Currently selected settings item index (0-4)
+    /// Currently selected settings item index (0-3)
     pub settings_selected: usize,
     /// Whether we're in editing mode for a text field
     pub settings_editing: bool,
@@ -50,6 +50,8 @@ pub struct App {
     pub settings_edit_buffer: String,
     /// Whether settings have unsaved changes
     pub settings_dirty: bool,
+    /// Pending "Reset DB" confirmation — first Enter arms, second Enter executes
+    pub settings_reset_pending: bool,
 
     // Status bar message
     pub status: String,
@@ -85,6 +87,7 @@ impl App {
             settings_editing: false,
             settings_edit_buffer: String::new(),
             settings_dirty: false,
+            settings_reset_pending: false,
             status: "Press ? for help  |  s = sync  |  e = export  |  c = csv  |  q = quit".into(),
             should_quit: false,
             needs_clear: false,
@@ -209,9 +212,9 @@ impl App {
 
     // ── Settings ──────────────────────────────────────────────────────────────
 
-    /// Total number of editable settings items:
-    /// 0 = OpenCode sync toggle, 1 = Report path text field.
-    pub const SETTINGS_COUNT: usize = 2;
+    /// Total number of navigable settings items:
+    /// 0 = OpenCode sync toggle, 1 = Report path, 2 = Price override, 3 = Reset DB.
+    pub const SETTINGS_COUNT: usize = 4;
 
     /// Toggle a boolean setting at the current index.
     pub fn settings_toggle(&mut self) {
@@ -219,18 +222,24 @@ impl App {
             self.config.sources.opencode = !self.config.sources.opencode;
             self.settings_dirty = true;
         }
-        // item 1 (Report path) is a text field — use Enter, not Space
+        // items 1-3 use Enter, not Space
     }
 
     /// Begin editing a text field at the current index.
     /// Returns false if the current item is not a text field.
     pub fn settings_start_edit(&mut self) -> bool {
-        if self.settings_selected == 1 {
-            self.settings_edit_buffer = self.config.export_path.clone().unwrap_or_default();
-            self.settings_editing = true;
-            true
-        } else {
-            false // booleans use Space, not Enter
+        match self.settings_selected {
+            1 => {
+                self.settings_edit_buffer = self.config.export_path.clone().unwrap_or_default();
+                self.settings_editing = true;
+                true
+            }
+            2 => {
+                self.settings_edit_buffer = String::new();
+                self.settings_editing = true;
+                true
+            }
+            _ => false, // booleans / actions use Space or Enter directly
         }
     }
 
@@ -241,14 +250,48 @@ impl App {
     }
 
     /// Confirm the current edit, writing the buffer value into config.
-    pub fn settings_confirm_edit(&mut self) {
+    ///
+    /// Returns `Some(&'static str)` with an error message on validation failure,
+    /// or `None` on success.
+    pub fn settings_confirm_edit(&mut self) -> Option<&'static str> {
         let val = self.settings_edit_buffer.trim().to_string();
-        if self.settings_selected == 1 {
-            self.config.export_path = if val.is_empty() { None } else { Some(val) };
-            self.settings_dirty = true;
+        match self.settings_selected {
+            1 => {
+                self.config.export_path = if val.is_empty() { None } else { Some(val) };
+                self.settings_dirty = true;
+            }
+            2 => {
+                // Parse "model:input_per_1m:output_per_1m"
+                let parts: Vec<&str> = val.splitn(3, ':').collect();
+                if parts.len() != 3 {
+                    self.settings_editing = false;
+                    self.settings_edit_buffer.clear();
+                    return Some("Format: model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0");
+                }
+                let model = parts[0].trim().to_string();
+                let Ok(input_p) = parts[1].trim().parse::<f64>() else {
+                    self.settings_editing = false;
+                    self.settings_edit_buffer.clear();
+                    return Some("Invalid input price — must be a number");
+                };
+                let Ok(output_p) = parts[2].trim().parse::<f64>() else {
+                    self.settings_editing = false;
+                    self.settings_edit_buffer.clear();
+                    return Some("Invalid output price — must be a number");
+                };
+                if model.is_empty() {
+                    self.settings_editing = false;
+                    self.settings_edit_buffer.clear();
+                    return Some("Model name cannot be empty");
+                }
+                self.config.add_price_override(model, input_p, output_p);
+                self.settings_dirty = true;
+            }
+            _ => {}
         }
         self.settings_editing = false;
         self.settings_edit_buffer.clear();
+        None
     }
 
     /// Save the current config to disk.

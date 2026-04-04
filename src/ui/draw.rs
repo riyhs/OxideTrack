@@ -1,3 +1,4 @@
+use chrono::Local;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
@@ -366,6 +367,123 @@ fn draw_by_project(frame: &mut Frame, app: &App, area: Rect) {
 
 // ─── Timeline ─────────────────────────────────────────────────────────────────
 
+/// Build a 3-label X-axis string for a sparkline with `n_bars` data points
+/// rendered inside a widget `width` columns wide.
+///
+/// Ratatui's Sparkline renders each data point as exactly **1 character** and
+/// left-aligns within the inner area (which starts 1 col in from the border).
+/// So bar `i` occupies column `1 + i` of the widget.  We position labels at
+/// the columns matching bar 0 (first), bar n/2 (mid), and bar n-1 (last).
+fn format_axis_labels(first: &str, mid: &str, last: &str, n_bars: usize, width: u16) -> String {
+    let w = width as usize;
+    if w < 6 || n_bars == 0 {
+        return String::new();
+    }
+    // Bar i is at widget column (1 + i).  Clamp to w-1 so we never overflow.
+    let col_first = 1_usize;
+    let col_mid = (1 + n_bars / 2).min(w.saturating_sub(1));
+    let col_last = (1 + n_bars.saturating_sub(1)).min(w.saturating_sub(1));
+
+    let mut s = String::with_capacity(w);
+
+    // First label — starts at col_first (index 1, so prepend 1 space)
+    if col_first > s.len() {
+        for _ in s.len()..col_first {
+            s.push(' ');
+        }
+    }
+    s.push_str(first);
+
+    // Mid label — centred on col_mid
+    let mid_start = col_mid.saturating_sub(mid.len() / 2);
+    if mid_start > s.len() {
+        for _ in s.len()..mid_start {
+            s.push(' ');
+        }
+        s.push_str(mid);
+    }
+
+    // Last label — right edge at col_last
+    let last_start = col_last.saturating_sub(last.len().saturating_sub(1));
+    if last_start > s.len() {
+        for _ in s.len()..last_start {
+            s.push(' ');
+        }
+        s.push_str(last);
+    }
+
+    s.truncate(w);
+    s
+}
+
+/// Build a 5-label hourly axis: "0h", "6h", "12h", "18h", "23h".
+///
+/// Ratatui Sparkline renders bar `i` at widget column `1 + i` (1-char border).
+/// The 24 hourly bars therefore occupy columns 1–24.  We position each label
+/// at the exact column of the corresponding bar:
+///   bar 0  → col 1   → "0h"
+///   bar 6  → col 7   → "6h"
+///   bar 12 → col 13  → "12h"
+///   bar 18 → col 19  → "18h"
+///   bar 23 → col 24  → "23h"
+fn format_hourly_axis_labels(width: u16) -> String {
+    let w = width as usize;
+    if w < 10 {
+        return String::new();
+    }
+    // (bar_index, label)
+    let entries: &[(usize, &str)] = &[(0, "0h"), (6, "6h"), (12, "12h"), (18, "18h"), (23, "23h")];
+    let mut s = String::with_capacity(w);
+    for &(bar, lbl) in entries {
+        let target_col = 1 + bar; // column where this bar starts
+        if target_col > s.len() {
+            for _ in s.len()..target_col {
+                s.push(' ');
+            }
+        }
+        // Only append if it fits and doesn't overlap previous text
+        if s.len() == target_col {
+            s.push_str(lbl);
+        }
+    }
+    s.truncate(w);
+    s
+}
+
+/// Render a sparkline with an X-axis label row and the max value in the block title.
+fn draw_sparkline_with_axis(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    data: &[u64],
+    max: u64,
+    style: Style,
+    x_axis: &str,
+) {
+    // Reserve 1 line at the bottom for the X-axis labels.
+    let sub = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(1)])
+        .split(area);
+
+    let sparkline = Sparkline::default()
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(Style::default().fg(C_DIM)),
+        )
+        .data(data)
+        .max(max)
+        .style(style);
+
+    frame.render_widget(sparkline, sub[0]);
+
+    // X-axis labels (inside the border — sub[1] is below the sparkline block)
+    let axis_text = Paragraph::new(Line::from(Span::styled(x_axis, Style::default().fg(C_DIM))));
+    frame.render_widget(axis_text, sub[1]);
+}
+
 fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -376,61 +494,108 @@ fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
         ])
         .split(area);
 
-    // Token sparkline
+    // UTC offset label, e.g. "UTC+5", "UTC-8", "UTC"
+    let offset_secs = Local::now().offset().local_minus_utc();
+    let offset_hours = offset_secs / 3600;
+    let tz_label = if offset_hours == 0 {
+        "UTC".to_string()
+    } else if offset_hours > 0 {
+        format!("UTC+{}", offset_hours)
+    } else {
+        format!("UTC{}", offset_hours)
+    };
+
+    // ── Token sparkline ───────────────────────────────────────────────────────
     let token_data: Vec<u64> = app.daily.iter().map(|d| d.total_tokens as u64).collect();
     let token_max = token_data.iter().copied().max().unwrap_or(1);
+    let n_daily = token_data.len();
 
-    let token_sparkline = Sparkline::default()
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Tokens per day — {} ", app.current_range_label()))
-                .border_style(Style::default().fg(C_DIM)),
-        )
-        .data(&token_data)
-        .max(token_max)
-        .style(Style::default().fg(C_ACCENT));
+    let (first_date, mid_date, last_date) = daily_axis_dates(&app.daily);
+    let token_x = format_axis_labels(&first_date, &mid_date, &last_date, n_daily, chunks[0].width);
+    let token_title = format!(
+        " Tokens per day — {}  (max {})  {} ",
+        app.current_range_label(),
+        fmt_tokens(token_max as i64),
+        tz_label,
+    );
+    draw_sparkline_with_axis(
+        frame,
+        chunks[0],
+        &token_title,
+        &token_data,
+        token_max,
+        Style::default().fg(C_ACCENT),
+        &token_x,
+    );
 
-    frame.render_widget(token_sparkline, chunks[0]);
-
-    // Cost sparkline
-    // Scale cost to integers (microdollars) for Sparkline
+    // ── Cost sparkline ────────────────────────────────────────────────────────
     let cost_data: Vec<u64> = app
         .daily
         .iter()
         .map(|d| (d.cost_usd * 1_000_000.0) as u64)
         .collect();
     let cost_max = cost_data.iter().copied().max().unwrap_or(1);
+    let real_cost_max = app.daily.iter().map(|d| d.cost_usd).fold(0.0_f64, f64::max);
 
-    let cost_sparkline = Sparkline::default()
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Cost per day (scaled) ")
-                .border_style(Style::default().fg(C_DIM)),
-        )
-        .data(&cost_data)
-        .max(cost_max)
-        .style(Style::default().fg(C_WARN));
+    let cost_x = format_axis_labels(&first_date, &mid_date, &last_date, n_daily, chunks[1].width);
+    let cost_title = format!(
+        " Cost per day  (max {})  {} ",
+        fmt_cost(real_cost_max),
+        tz_label
+    );
+    draw_sparkline_with_axis(
+        frame,
+        chunks[1],
+        &cost_title,
+        &cost_data,
+        cost_max,
+        Style::default().fg(C_WARN),
+        &cost_x,
+    );
 
-    frame.render_widget(cost_sparkline, chunks[1]);
-
-    // Hourly heatmap sparkline (24 buckets: hours 0-23)
+    // ── Hourly heatmap sparkline ──────────────────────────────────────────────
     let hourly_data: Vec<u64> = app.hourly.iter().map(|b| b.total_tokens as u64).collect();
     let hourly_max = hourly_data.iter().copied().max().unwrap_or(1);
 
-    let hourly_sparkline = Sparkline::default()
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Tokens by hour-of-day (0h → 23h) ")
-                .border_style(Style::default().fg(C_DIM)),
-        )
-        .data(&hourly_data)
-        .max(hourly_max)
-        .style(Style::default().fg(C_GOOD));
+    let hourly_x = format_hourly_axis_labels(chunks[2].width);
+    let hourly_title = format!(
+        " Tokens by hour-of-day  (max {})  {} ",
+        fmt_tokens(hourly_max as i64),
+        tz_label,
+    );
+    draw_sparkline_with_axis(
+        frame,
+        chunks[2],
+        &hourly_title,
+        &hourly_data,
+        hourly_max,
+        Style::default().fg(C_GOOD),
+        &hourly_x,
+    );
+}
 
-    frame.render_widget(hourly_sparkline, chunks[2]);
+/// Return (first, mid, last) MM-DD labels from a daily usage slice.
+fn daily_axis_dates(daily: &[crate::db::DailyUsage]) -> (String, String, String) {
+    if daily.is_empty() {
+        return (String::new(), String::new(), String::new());
+    }
+    let first = date_to_mmdd(&daily[0].date).to_string();
+    let last = date_to_mmdd(&daily[daily.len() - 1].date).to_string();
+    let mid = if daily.len() > 1 {
+        date_to_mmdd(&daily[daily.len() / 2].date).to_string()
+    } else {
+        first.clone()
+    };
+    (first, mid, last)
+}
+
+/// Extract "MM-DD" from a "YYYY-MM-DD" string (falls back to the full string).
+fn date_to_mmdd(date: &str) -> &str {
+    if date.len() >= 10 {
+        &date[5..10]
+    } else {
+        date
+    }
 }
 
 // ─── Sessions ─────────────────────────────────────────────────────────────────
@@ -529,40 +694,63 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
     let dirty_marker = if app.settings_dirty { " *" } else { "" };
     let title = format!(" Settings{} ", dirty_marker);
 
-    // Build settings items: 0 = OpenCode toggle, 1 = Report path
-    let items: Vec<(String, String, &str)> = vec![
-        (
-            "OpenCode sync".to_string(),
-            if app.config.sources.opencode {
+    // ── Build 4 navigable rows ────────────────────────────────────────────────
+
+    struct SettingsItem {
+        label: String,
+        value: String,
+        desc: &'static str,
+    }
+
+    let reset_value = if app.settings_reset_pending {
+        "[ CONFIRM? ]".to_string()
+    } else {
+        "[ Enter ]".to_string()
+    };
+
+    let navigable: Vec<SettingsItem> = vec![
+        SettingsItem {
+            label: "OpenCode sync".to_string(),
+            value: if app.config.sources.opencode {
                 "[ON]".to_string()
             } else {
                 "[OFF]".to_string()
             },
-            "Source: OpenCode SQLite database",
-        ),
-        (
-            "Report path".to_string(),
-            app.config
+            desc: "Space to toggle",
+        },
+        SettingsItem {
+            label: "Report path".to_string(),
+            value: app
+                .config
                 .export_path
                 .clone()
                 .unwrap_or_else(|| "(default)".to_string()),
-            "HTML export file path",
-        ),
+            desc: "Enter to edit HTML export path",
+        },
+        SettingsItem {
+            label: "Price override".to_string(),
+            value: "(Enter to add)".to_string(),
+            desc: "model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0",
+        },
+        SettingsItem {
+            label: "Reset DB".to_string(),
+            value: reset_value,
+            desc: "Delete ALL usage records (two-step confirm)",
+        },
     ];
 
-    let rows: Vec<Row> = items
+    let mut all_rows: Vec<Row> = navigable
         .iter()
         .enumerate()
-        .map(|(i, (label, value, desc))| {
+        .map(|(i, item)| {
             let is_selected = i == app.settings_selected;
             let is_editing = is_selected && app.settings_editing;
-
             let marker = if is_selected { "> " } else { "  " };
 
             let display_value = if is_editing {
                 format!("{}|", app.settings_edit_buffer)
             } else {
-                value.clone()
+                item.value.clone()
             };
 
             let label_style = if is_selected {
@@ -573,30 +761,45 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
 
             let value_style = if is_editing {
                 Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 72))
-            } else if value.contains("ON") {
+            } else if app.settings_reset_pending && i == 3 {
+                Style::default().fg(Color::Red).bold()
+            } else if item.value.contains("ON") {
                 Style::default().fg(C_GOOD)
-            } else if value.contains("OFF") || value.contains("N/A") {
+            } else if item.value.contains("OFF") || item.value.contains("N/A") {
                 Style::default().fg(C_DIM)
             } else {
                 Style::default().fg(C_WARN)
             };
 
             Row::new(vec![
-                Cell::from(format!("{}{}", marker, label)).style(label_style),
+                Cell::from(format!("{}{}", marker, item.label)).style(label_style),
                 Cell::from(display_value).style(value_style),
-                Cell::from(*desc).style(Style::default().fg(C_DIM)),
+                Cell::from(item.desc).style(Style::default().fg(C_DIM)),
             ])
         })
         .collect();
 
-    let widths = [
-        Constraint::Percentage(30),
-        Constraint::Percentage(25),
-        Constraint::Percentage(45),
-    ];
+    // ── Extra informational (non-navigable) rows ──────────────────────────────
 
-    // Informational rows
-    let mut all_rows = rows;
+    // Show user price overrides if any
+    if !app.config.pricing.is_empty() {
+        all_rows.push(Row::new(vec![
+            Cell::from("  — overrides —").style(Style::default().fg(C_DIM)),
+            Cell::from("").style(Style::default()),
+            Cell::from("Custom prices (from config.toml)").style(Style::default().fg(C_DIM)),
+        ]));
+        let mut overrides: Vec<(&String, &[f64; 2])> = app.config.pricing.iter().collect();
+        overrides.sort_by_key(|(k, _)| k.as_str());
+        for (model, prices) in overrides {
+            all_rows.push(Row::new(vec![
+                Cell::from(format!("    {}", model)).style(Style::default().fg(C_DIM)),
+                Cell::from(format!("${}/1M in  ${}/1M out", prices[0], prices[1]))
+                    .style(Style::default().fg(C_WARN)),
+                Cell::from("").style(Style::default()),
+            ]));
+        }
+    }
+
     all_rows.push(Row::new(vec![
         Cell::from("  Zed sync").style(Style::default().fg(C_DIM)),
         Cell::from("[N/A]").style(Style::default().fg(C_DIM)),
@@ -608,6 +811,12 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
         Cell::from("Auto-refreshed on sync; overrides in config.toml [pricing]")
             .style(Style::default().fg(C_DIM)),
     ]));
+
+    let widths = [
+        Constraint::Percentage(25),
+        Constraint::Percentage(30),
+        Constraint::Percentage(45),
+    ];
 
     let header = Row::new(["Setting", "Value", "Description"])
         .style(Style::default().fg(C_ACCENT).bold())

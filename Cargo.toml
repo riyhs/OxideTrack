@@ -1,9 +1,9 @@
 [package]
 name = "oxidetrack"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
-description = "Lightweight TUI for tracking AI token usage across OpenCode, Zed, and VS Code Copilot"
-authors = ["Riy"]
+description = "Lightweight TUI for tracking AI token usage in OpenCode"
+authors = ["Riyaldi Hasan"]
 
 [[bin]]
 name = "oxtrack"

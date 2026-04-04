@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{Duration, Utc};
+use chrono::{Duration, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -334,6 +334,24 @@ impl Database {
         Ok(deleted)
     }
 
+    /// Delete ALL usage records and sync state, so the next sync re-imports
+    /// everything fresh. Returns the number of usage records deleted.
+    pub fn reset_records(&self) -> Result<usize> {
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| -> Result<usize> {
+            let deleted = self.conn.execute("DELETE FROM usage_records", [])?;
+            self.conn.execute("DELETE FROM sync_state", [])?;
+            Ok(deleted)
+        })();
+        match &result {
+            Ok(_) => self.conn.execute_batch("COMMIT")?,
+            Err(_) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+        }
+        result
+    }
+
     pub fn update_sync_state(&self, source: &str) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO sync_state (source, last_sync) VALUES (?1, ?2)",
@@ -491,8 +509,9 @@ impl Database {
 
     pub fn daily_usage(&self, days: i64) -> Result<Vec<DailyUsage>> {
         let since = Self::since(days);
+        // Use 'localtime' modifier so dates match the user's wall-clock day.
         let mut stmt = self.conn.prepare(
-            "SELECT date(recorded_at) as day,
+            "SELECT date(recorded_at, 'localtime') as day,
                 SUM(input_tokens + output_tokens),
                 SUM(cost_usd)
              FROM usage_records
@@ -500,22 +519,38 @@ impl Database {
              GROUP BY day
              ORDER BY day ASC",
         )?;
-        let rows = stmt.query_map(params![since], |row| {
-            Ok(DailyUsage {
-                date: row.get(0)?,
-                total_tokens: row.get(1)?,
-                cost_usd: row.get(2)?,
-            })
-        })?;
-        Ok(rows
+        let found: std::collections::HashMap<String, (i64, f64)> = stmt
+            .query_map(params![since], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, f64>(2)?,
+                ))
+            })?
             .filter_map(|r| match r {
-                Ok(row) => Some(row),
+                Ok((date, tokens, cost)) => Some((date, (tokens, cost))),
                 Err(e) => {
                     eprintln!("warn: skipped malformed daily row: {}", e);
                     None
                 }
             })
-            .collect())
+            .collect();
+
+        // Pre-fill every day in the range (local time) so that n_bars == days and
+        // the sparkline bars span the full chart width proportionally.
+        let today_local = Local::now().date_naive();
+        let mut result = Vec::with_capacity(days as usize);
+        for offset in (0..days).rev() {
+            let date: NaiveDate = today_local - Duration::days(offset);
+            let key = date.format("%Y-%m-%d").to_string();
+            let (total_tokens, cost_usd) = found.get(&key).copied().unwrap_or((0, 0.0));
+            result.push(DailyUsage {
+                date: key,
+                total_tokens,
+                cost_usd,
+            });
+        }
+        Ok(result)
     }
 
     pub fn by_source(&self, days: i64) -> Result<Vec<SourceRow>> {
@@ -607,8 +642,9 @@ impl Database {
     /// Returns a vec of 24 entries (one per hour), even if some hours are zero.
     pub fn hourly_usage(&self, days: i64) -> Result<Vec<HourlyBucket>> {
         let since = Self::since(days);
+        // Use 'localtime' modifier so hours match the user's wall-clock time.
         let mut stmt = self.conn.prepare(
-            "SELECT CAST(strftime('%H', recorded_at) AS INTEGER) AS hour,
+            "SELECT CAST(strftime('%H', recorded_at, 'localtime') AS INTEGER) AS hour,
                 SUM(input_tokens + output_tokens)
              FROM usage_records
              WHERE recorded_at >= ?1
@@ -770,8 +806,9 @@ mod tests {
         let records = vec![sample_record("s1", "claude-sonnet-4", 100, 200)];
         db.insert_records(&records).unwrap();
         let daily = db.daily_usage(365).unwrap();
-        assert!(!daily.is_empty());
-        assert_eq!(daily[0].total_tokens, 300);
+        // Pre-fill ensures exactly `days` entries; today's record is the last one.
+        assert_eq!(daily.len(), 365);
+        assert_eq!(daily.last().unwrap().total_tokens, 300);
     }
 
     #[test]

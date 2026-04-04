@@ -10,6 +10,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io::{self, Stdout};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::task::JoinHandle;
 
 use crate::app::App;
 use crate::config::Config;
@@ -34,7 +35,18 @@ pub async fn run(config: Config, db: Database) -> Result<()> {
 
     let mut terminal = setup_terminal()?;
 
-    let result = event_loop(&mut terminal, &mut app, Arc::clone(&db)).await;
+    // Kick off an auto-sync in the background immediately on startup.
+    let startup_sync: Option<JoinHandle<anyhow::Result<usize>>> = {
+        let cfg = app.config.clone();
+        let db_arc = Arc::clone(&db);
+        app.status = "Auto-syncing on startup...".into();
+        Some(tokio::task::spawn_blocking(move || {
+            let db = lock_db(&db_arc);
+            crate::sync::sync_all(&cfg, &db)
+        }))
+    };
+
+    let result = event_loop(&mut terminal, &mut app, Arc::clone(&db), startup_sync).await;
 
     restore_terminal(&mut terminal)?;
     result
@@ -60,8 +72,26 @@ async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     db: Arc<Mutex<Database>>,
+    mut startup_sync: Option<JoinHandle<anyhow::Result<usize>>>,
 ) -> Result<()> {
     loop {
+        // Poll startup auto-sync handle (non-blocking).
+        if let Some(handle) = startup_sync.as_ref() {
+            if handle.is_finished() {
+                let handle = startup_sync.take().unwrap();
+                match handle.await {
+                    Ok(Ok(n)) => {
+                        let db = lock_db(&db);
+                        app.reload(&db);
+                        app.status = format!("Auto-sync complete: {} new records", n);
+                        app.needs_clear = true;
+                    }
+                    Ok(Err(e)) => app.status = format!("Auto-sync error: {:#}", e),
+                    Err(e) => app.status = format!("Auto-sync task error: {:#}", e),
+                }
+            }
+        }
+
         // After a sync the terminal buffer may be stale; clear once and repaint.
         if app.needs_clear {
             terminal.clear()?;
@@ -106,8 +136,11 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                 app.status = "Edit cancelled".into();
             }
             KeyCode::Enter => {
-                app.settings_confirm_edit();
-                app.status = "Value updated (press w to save)".into();
+                if let Some(err) = app.settings_confirm_edit() {
+                    app.status = format!("Error: {}", err);
+                } else {
+                    app.status = "Value updated (press w to save)".into();
+                }
             }
             KeyCode::Backspace => {
                 app.settings_edit_buffer.pop();
@@ -123,15 +156,32 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
     // ── Settings tab navigation ───────────────────────────────────────────────
     if app.selected_tab == 6 {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
-            KeyCode::Tab | KeyCode::Right => app.next_tab(),
-            KeyCode::BackTab | KeyCode::Left => app.prev_tab(),
+            KeyCode::Char('q') => app.should_quit = true,
+            KeyCode::Esc => {
+                // Cancel pending reset if armed, otherwise quit
+                if app.settings_reset_pending {
+                    app.settings_reset_pending = false;
+                    app.status = "Reset cancelled".into();
+                } else {
+                    app.should_quit = true;
+                }
+            }
+            KeyCode::Tab | KeyCode::Right => {
+                app.settings_reset_pending = false;
+                app.next_tab();
+            }
+            KeyCode::BackTab | KeyCode::Left => {
+                app.settings_reset_pending = false;
+                app.prev_tab();
+            }
             KeyCode::Down | KeyCode::Char('j') => {
+                app.settings_reset_pending = false;
                 if app.settings_selected < App::SETTINGS_COUNT - 1 {
                     app.settings_selected += 1;
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
+                app.settings_reset_pending = false;
                 app.settings_selected = app.settings_selected.saturating_sub(1);
             }
             KeyCode::Char(' ') => {
@@ -141,8 +191,43 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                 }
             }
             KeyCode::Enter => {
-                if app.settings_start_edit() {
-                    app.status = "Editing... Enter=confirm  Esc=cancel".into();
+                match app.settings_selected {
+                    3 => {
+                        // Reset DB — two-step confirmation
+                        if app.settings_reset_pending {
+                            // Second Enter: execute
+                            app.settings_reset_pending = false;
+                            let reset_result = {
+                                let db = lock_db(&db);
+                                db.reset_records()
+                            };
+                            match reset_result {
+                                Ok(n) => {
+                                    let db = lock_db(&db);
+                                    app.reload(&db);
+                                    app.needs_clear = true;
+                                    app.status = format!("DB reset: {} records deleted", n);
+                                }
+                                Err(e) => app.status = format!("Reset error: {:#}", e),
+                            }
+                        } else {
+                            // First Enter: arm
+                            app.settings_reset_pending = true;
+                            app.status =
+                                "CONFIRM: press Enter again to delete ALL records, Esc to cancel"
+                                    .into();
+                        }
+                    }
+                    _ => {
+                        if app.settings_start_edit() {
+                            let hint = if app.settings_selected == 2 {
+                                "Format: model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0  Enter=confirm  Esc=cancel"
+                            } else {
+                                "Editing... Enter=confirm  Esc=cancel"
+                            };
+                            app.status = hint.into();
+                        }
+                    }
                 }
             }
             KeyCode::Char('w') => match app.settings_save() {
@@ -151,26 +236,32 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             },
             // Allow tab number shortcuts from settings
             KeyCode::Char('1') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 0;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('2') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 1;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('3') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 2;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('4') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 3;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('5') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 4;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('6') => {
+                app.settings_reset_pending = false;
                 app.selected_tab = 5;
                 app.table_state.select(Some(0));
             }
@@ -196,14 +287,15 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                 }
             }
             KeyCode::Char('?') => {
-                app.status = "Settings: j/k nav  Space toggle  Enter edit  w save  q quit".into();
+                app.status =
+                    "Settings: j/k nav  Space toggle  Enter edit/action  w save  q quit".into();
             }
             _ => {}
         }
         return Ok(());
     }
 
-    // ── Normal mode (tabs 0-4) ────────────────────────────────────────────────
+    // ── Normal mode (tabs 0-5) ────────────────────────────────────────────────
     match key.code {
         // Quit
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
@@ -287,8 +379,11 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             if let Some(parent) = output.parent() {
                 std::fs::create_dir_all(parent).ok();
             }
+            let cfg = app.config.clone();
             let db = lock_db(&db);
-            match export::build_report(&db, days).and_then(|r| export::write_html(&r, &output)) {
+            match export::build_report(&db, &cfg, days)
+                .and_then(|r| export::write_html(&r, &output))
+            {
                 Ok(_) => app.status = format!("Exported -> {}", output.display()),
                 Err(e) => app.status = format!("Export error: {:#}", e),
             }
@@ -304,8 +399,9 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             if let Some(parent) = output.parent() {
                 std::fs::create_dir_all(parent).ok();
             }
+            let cfg = app.config.clone();
             let db = lock_db(&db);
-            match export::write_csv(&db, days, &output) {
+            match export::write_csv(&db, &cfg, days, &output) {
                 Ok(_) => app.status = format!("CSV exported -> {}", output.display()),
                 Err(e) => app.status = format!("CSV export error: {:#}", e),
             }

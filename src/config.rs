@@ -194,6 +194,15 @@ impl Config {
             .unwrap_or([0.0, 0.0])
     }
 
+    /// Add or overwrite a price override for `model`, taking effect immediately.
+    ///
+    /// Updates both `self.pricing` (persisted to config.toml on next save) and
+    /// `self.effective_pricing` (used by `model_pricing` / `calc_cost` right away).
+    pub fn add_price_override(&mut self, model: String, input: f64, output: f64) {
+        self.pricing.insert(model.clone(), [input, output]);
+        self.effective_pricing.insert(model, [input, output]);
+    }
+
     /// Calculate total cost in USD for a given model and token counts.
     pub fn calc_cost(&self, model: &str, input: i64, output: i64) -> f64 {
         let [in_price, out_price] = self.model_pricing(model);
