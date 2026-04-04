@@ -52,6 +52,8 @@ pub struct App {
     pub settings_dirty: bool,
     /// Pending "Reset DB" confirmation — first Enter arms, second Enter executes
     pub settings_reset_pending: bool,
+    /// Pending "Delete price override" confirmation — stores the model name to delete
+    pub settings_delete_price_pending: Option<String>,
 
     // Status bar message
     pub status: String,
@@ -88,6 +90,7 @@ impl App {
             settings_edit_buffer: String::new(),
             settings_dirty: false,
             settings_reset_pending: false,
+            settings_delete_price_pending: None,
             status: "Press ? for help  |  s = sync  |  e = export  |  c = csv  |  q = quit".into(),
             should_quit: false,
             needs_clear: false,
@@ -155,6 +158,12 @@ impl App {
     }
 
     // ── Navigation ────────────────────────────────────────────────────────────
+
+    /// Clear all pending confirmation prompts.
+    pub fn clear_pending(&mut self) {
+        self.settings_reset_pending = false;
+        self.settings_delete_price_pending = None;
+    }
 
     pub fn next_tab(&mut self) {
         self.selected_tab = (self.selected_tab + 1) % TABS.len();
@@ -261,6 +270,29 @@ impl App {
                 self.settings_dirty = true;
             }
             3 => {
+                let val = val.trim().to_string();
+                // Handle delete command
+                if let Some(model_name) = val.strip_prefix("delete:") {
+                    let model_name = model_name.trim();
+                    if model_name.is_empty() {
+                        self.settings_editing = false;
+                        self.settings_edit_buffer.clear();
+                        return Some("Usage: delete:model-name");
+                    }
+                    // If not already pending, arm confirmation
+                    if self.settings_delete_price_pending.as_deref() != Some(model_name) {
+                        self.settings_delete_price_pending = Some(model_name.to_string());
+                        self.settings_editing = false;
+                        self.settings_edit_buffer.clear();
+                        return None;
+                    }
+                    // Confirmed — execute delete
+                    self.config.remove_price_override(model_name);
+                    self.settings_delete_price_pending = None;
+                    self.settings_dirty = true;
+                    return None;
+                }
+
                 // Parse "model:input_per_1m:output_per_1m"
                 let parts: Vec<&str> = val.splitn(3, ':').collect();
                 if parts.len() != 3 {
@@ -285,6 +317,7 @@ impl App {
                     return Some("Model name cannot be empty");
                 }
                 self.config.add_price_override(model, input_p, output_p);
+                self.settings_delete_price_pending = None;
                 self.settings_dirty = true;
             }
             _ => {}

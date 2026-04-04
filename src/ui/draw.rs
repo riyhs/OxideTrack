@@ -735,24 +735,28 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
         SettingsItem {
             label: "Price override".to_string(),
             value: {
-                let overrides: Vec<String> = app
-                    .config
-                    .pricing
-                    .iter()
-                    .map(|(m, [i, o])| format!("{} [{}/{}]", m, i, o))
-                    .collect();
-                if overrides.is_empty() {
-                    "(None)".to_string()
+                if let Some(ref pending) = app.settings_delete_price_pending {
+                    format!("[DELETE {}?]", pending.to_uppercase())
                 } else {
-                    let joined = overrides.join(", ");
-                    if joined.len() > 40 {
-                        format!("{}...", &joined[..37])
+                    let overrides: Vec<String> = app
+                        .config
+                        .pricing
+                        .iter()
+                        .map(|(m, [i, o])| format!("{} [{}/{}]", m, i, o))
+                        .collect();
+                    if overrides.is_empty() {
+                        "(None)".to_string()
                     } else {
-                        joined
+                        let joined = overrides.join(", ");
+                        if joined.len() > 40 {
+                            format!("{}...", &joined[..37])
+                        } else {
+                            joined
+                        }
                     }
                 }
             },
-            desc: "model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0",
+            desc: "model:in$/1M:out$/1M  |  delete:model",
         },
     ];
 
@@ -778,7 +782,9 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
 
             let value_style = if is_editing {
                 Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 72))
-            } else if app.settings_reset_pending && i == 2 {
+            } else if (app.settings_reset_pending && i == 2)
+                || (app.settings_delete_price_pending.is_some() && i == 3)
+            {
                 Style::default().fg(Color::Red).bold()
             } else if item.value.contains("ON") {
                 Style::default().fg(C_GOOD)

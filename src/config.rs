@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     /// Which sources to sync
     #[serde(default)]
@@ -202,23 +202,16 @@ impl Config {
         self.effective_pricing.insert(model, [input, output]);
     }
 
+    /// Remove a price override for `model`, taking effect immediately.
+    pub fn remove_price_override(&mut self, model: &str) {
+        self.pricing.remove(model);
+        self.effective_pricing.remove(model);
+    }
+
     /// Calculate total cost in USD for a given model and token counts.
     pub fn calc_cost(&self, model: &str, input: i64, output: i64) -> f64 {
         let [in_price, out_price] = self.model_pricing(model);
         (input as f64 / 1_000_000.0) * in_price + (output as f64 / 1_000_000.0) * out_price
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            sources: SourcesConfig::default(),
-            projects: HashMap::new(),
-            pricing: HashMap::new(),
-            data_dir: None,
-            export_path: None,
-            effective_pricing: HashMap::new(),
-        }
     }
 }
 

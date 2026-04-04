@@ -158,30 +158,33 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         match key.code {
             KeyCode::Char('q') => app.should_quit = true,
             KeyCode::Esc => {
-                // Cancel pending reset if armed, otherwise quit
+                // Cancel pending confirmations if armed, otherwise quit
                 if app.settings_reset_pending {
                     app.settings_reset_pending = false;
                     app.status = "Reset cancelled".into();
+                } else if app.settings_delete_price_pending.is_some() {
+                    app.settings_delete_price_pending = None;
+                    app.status = "Delete cancelled".into();
                 } else {
                     app.should_quit = true;
                 }
             }
             KeyCode::Tab | KeyCode::Right => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.next_tab();
             }
             KeyCode::BackTab | KeyCode::Left => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.prev_tab();
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 if app.settings_selected < App::SETTINGS_COUNT - 1 {
                     app.settings_selected += 1;
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.settings_selected = app.settings_selected.saturating_sub(1);
             }
             KeyCode::Char(' ') => {
@@ -221,7 +224,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                     _ => {
                         if app.settings_start_edit() {
                             let hint = if app.settings_selected == 3 {
-                                "Format: model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0  Enter=confirm  Esc=cancel"
+                                "Format: model:in$/1M:out$/1M  |  delete:model  Enter=confirm  Esc=cancel"
                             } else {
                                 "Editing... Enter=confirm  Esc=cancel"
                             };
@@ -236,32 +239,32 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             },
             // Allow tab number shortcuts from settings
             KeyCode::Char('1') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 0;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('2') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 1;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('3') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 2;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('4') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 3;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('5') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 4;
                 app.table_state.select(Some(0));
             }
             KeyCode::Char('6') => {
-                app.settings_reset_pending = false;
+                app.clear_pending();
                 app.selected_tab = 5;
                 app.table_state.select(Some(0));
             }
