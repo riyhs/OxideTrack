@@ -728,14 +728,14 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
             desc: "Enter to edit HTML export path",
         },
         SettingsItem {
-            label: "Price override".to_string(),
-            value: "(Enter to add)".to_string(),
-            desc: "model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0",
-        },
-        SettingsItem {
             label: "Reset DB".to_string(),
             value: reset_value,
             desc: "Delete ALL usage records (two-step confirm)",
+        },
+        SettingsItem {
+            label: "Price override".to_string(),
+            value: "(Enter to add)".to_string(),
+            desc: "model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0",
         },
     ];
 
@@ -761,7 +761,7 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
 
             let value_style = if is_editing {
                 Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 72))
-            } else if app.settings_reset_pending && i == 3 {
+            } else if app.settings_reset_pending && i == 2 {
                 Style::default().fg(Color::Red).bold()
             } else if item.value.contains("ON") {
                 Style::default().fg(C_GOOD)

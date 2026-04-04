@@ -40,15 +40,16 @@ inside each source file. Integration tests go in `tests/`.
 
 ```
 src/
-  main.rs          CLI entry (clap). Routes to sync / export / dashboard / inspect.
+  main.rs          CLI entry (clap). Routes to sync / export / dashboard / inspect / recalc.
   config.rs        Config struct. Loads TOML. Knows pricing + project mapping.
   db.rs            Aggregation DB. All SQL lives here. UsageRecord is the core type.
-  export.rs        HTML report builder. No external deps (Chart.js via CDN).
+  export.rs        HTML + CSV report builder. No external deps (Chart.js via CDN).
+  pricing.rs       models.dev pricing fetch, cache, and bundled defaults.
+  app.rs           TUI App state. fmt_tokens / fmt_cost helpers. 7 tabs.
   sync/
     mod.rs         sync_all() orchestrator. inspect_schema() helper.
     opencode.rs    Reads OpenCode SQLite -> UsageRecord[].
-    zed.rs         Reads Zed SQLite -> UsageRecord[].
-  app.rs           TUI App state. fmt_tokens / fmt_cost helpers.
+    zed.rs         Reads Zed SQLite -> UsageRecord[] (placeholder).
   ui/
     mod.rs         Terminal setup/teardown. Event loop. Key handler.
     draw.rs        All ratatui render functions. Pure -- no DB access.
@@ -75,7 +76,7 @@ src/
 - **Functions:** snake_case (`sync_all`, `calc_cost`, `fmt_tokens`)
 - **Constants:** SCREAMING_SNAKE_CASE (`TABS`, `RANGES`, `C_ACCENT`)
 - **Modules:** snake_case filenames (`opencode.rs`, `draw.rs`)
-- **Enums:** PascalCase variants (`Commands::Sync`, `Commands::Dashboard`)
+- **Enums:** PascalCase variants (`Commands::Sync`, `Commands::Dashboard`, `Commands::Recalc`)
 - **Builder pattern:** `RecordBuilder` with `impl Into<String>` for flexible params
 
 ### Error Handling

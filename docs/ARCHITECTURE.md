@@ -113,15 +113,21 @@ oxtrack  (or oxtrack dashboard)
               │           ├─ draw_by_model()     Table + TableState (9 cols incl. In$/Out$)
               │           ├─ draw_by_provider()  Table + TableState
               │           ├─ draw_by_project()   Table + TableState
-              │           └─ draw_timeline()     two Sparklines
+              │           ├─ draw_timeline()     two Sparklines
+              │           ├─ draw_sessions()     Table + TableState (session detail)
+              │           └─ draw_settings()     interactive config editor
               │
               └─► key event -> handle_key()
                     ├─ q/Esc        -> app.should_quit = true
-                    ├─ Tab/1-5      -> app.next_tab()
+                    ├─ Tab/1-7      -> app.next_tab()
                     ├─ up/dn/jk     -> app.table_next/prev()
                     ├─ []/+-        -> app.next/prev_range() -> app.reload(db)
                     ├─ s            -> spawn_blocking(sync_all) -> app.reload()
-                    └─ e            -> export::build_report() + write_html()
+                    ├─ e            -> export::build_report() + write_html()
+                    ├─ c            -> export::write_csv()
+                    ├─ w            -> config.save() (Settings tab)
+                    ├─ Space        -> settings_toggle() (Settings tab)
+                    └─ Enter        -> settings_start_edit() / reset_records() (Settings tab)
 ```
 
 ---
@@ -225,7 +231,7 @@ the authoritative stored value.
 | Feature | Where to add |
 |---------|-------------|
 | Budget alerts | `App::reload()` -- compare summary to config threshold |
-| CSV export | `src/export.rs` -- add `write_csv()` |
+| CSV export | `src/export.rs` -- `write_csv()` (implemented) |
 | True PDF export | `src/export.rs` -- add `printpdf` or call `wkhtmltopdf` |
 | Auto-sync daemon | `src/main.rs` -- new `Commands::Watch` using `notify` crate |
 | OpenCode plugin | Read `usage.db` from a separate process via SQLite WAL |

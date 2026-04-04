@@ -192,7 +192,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             }
             KeyCode::Enter => {
                 match app.settings_selected {
-                    3 => {
+                    2 => {
                         // Reset DB — two-step confirmation
                         if app.settings_reset_pending {
                             // Second Enter: execute
@@ -220,7 +220,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                     }
                     _ => {
                         if app.settings_start_edit() {
-                            let hint = if app.settings_selected == 2 {
+                            let hint = if app.settings_selected == 3 {
                                 "Format: model:in$/1M:out$/1M  e.g. gpt-4o:2.5:10.0  Enter=confirm  Esc=cancel"
                             } else {
                                 "Editing... Enter=confirm  Esc=cancel"

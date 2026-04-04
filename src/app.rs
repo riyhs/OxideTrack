@@ -213,7 +213,7 @@ impl App {
     // ── Settings ──────────────────────────────────────────────────────────────
 
     /// Total number of navigable settings items:
-    /// 0 = OpenCode sync toggle, 1 = Report path, 2 = Price override, 3 = Reset DB.
+    /// 0 = OpenCode sync toggle, 1 = Report path, 2 = Reset DB, 3 = Price override.
     pub const SETTINGS_COUNT: usize = 4;
 
     /// Toggle a boolean setting at the current index.

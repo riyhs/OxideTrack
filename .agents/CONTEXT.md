@@ -15,10 +15,11 @@ Displays a Ratatui dashboard with HTML export. Pricing fetched live from models.
 **Status:** Feature-complete — v0.2.2 + Timeline axis fix; 34 tests passing, clippy clean
 **Branch:** main | **Worktree:** ./
 **Last completed (2026-04-04 session 4):**
+
 - Timeline sparkline axis label positioning corrected:
-  - `daily_usage()` pre-fills the full date range with zeros so n_bars == days and sparkline fills proportionally
-  - `format_axis_labels()` takes `n_bars` param; labels positioned at actual bar columns (`1 + bar_index`)
-  - `format_hourly_axis_labels()` rewritten; labels at exact bar cols: 0h→1, 6h→7, 12h→13, 18h→19, 23h→24
+    - `daily_usage()` pre-fills the full date range with zeros so n_bars == days and sparkline fills proportionally
+    - `format_axis_labels()` takes `n_bars` param; labels positioned at actual bar columns (`1 + bar_index`)
+    - `format_hourly_axis_labels()` rewritten; labels at exact bar cols: 0h→1, 6h→7, 12h→13, 18h→19, 23h→24
 - Timezone: `date(recorded_at, 'localtime')` and `strftime('%H', recorded_at, 'localtime')` for local wall-clock times
 - UTC offset label appended to all three Timeline chart titles (e.g. "UTC+7", "UTC-5", "UTC")
 - `test_daily_usage` updated to assert `daily.len() == 365` and check `daily.last().total_tokens`
@@ -37,23 +38,23 @@ None.
 
 ## Key decisions
 
-| Date       | Decision                           | Why                                                        |
-| ---------- | ---------------------------------- | ---------------------------------------------------------- |
-| --         | SQLite for aggregation DB          | Zero-dependency, single file, WAL for concurrent reads     |
-| --         | session_id as dedup key            | Timestamps can collide; source DB PKs are globally unique  |
-| --         | Ratatui over web dashboard         | Single binary, works in SSH, lightweight                   |
-| --         | Separate sync DB from source DBs   | Avoids lock contention with running apps                   |
-| 2026-04-04 | sync_all is synchronous            | All adapters use rusqlite (sync); tokio was unnecessary overhead |
-| 2026-04-04 | Manual BEGIN/COMMIT over transaction() | rusqlite transaction() needs &mut self; our API uses &self |
-| 2026-04-04 | Chart.js pinned to 4.4.8          | jsdelivr warns against SRI with wildcard version URLs      |
-| 2026-04-04 | Removed Copilot/GitHub API adapter | No reliable token count data; char/4 heuristic unreliable  |
-| 2026-04-04 | Pricing from models.dev/api.json  | Live data > bundled table; cache + defaults ensure offline use |
-| 2026-04-04 | input/output_cost_usd at display time | Avoids DB migration on price changes; user overrides apply instantly |
-| 2026-04-04 | source_session_id separate from session_id | session_id is dedup key ("opencode:<msg_id>"); source_session_id is OpenCode session FK for grouping |
-| 2026-04-04 | cache tokens stored but not shown in By Model | Reserved for future UI; suppressed via #[allow(dead_code)] |
-| 2026-04-04 | add_price_override updates both pricing maps | immediate effect without TUI restart |
-| 2026-04-04 | settings_confirm_edit returns Option<&'static str> | allows caller to display error in status bar |
-| 2026-04-04 | startup sync via spawn_blocking + JoinHandle poll | non-blocking; polled each event loop tick via is_finished() |
+| Date       | Decision                                           | Why                                                                                                  |
+| ---------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| --         | SQLite for aggregation DB                          | Zero-dependency, single file, WAL for concurrent reads                                               |
+| --         | session_id as dedup key                            | Timestamps can collide; source DB PKs are globally unique                                            |
+| --         | Ratatui over web dashboard                         | Single binary, works in SSH, lightweight                                                             |
+| --         | Separate sync DB from source DBs                   | Avoids lock contention with running apps                                                             |
+| 2026-04-04 | sync_all is synchronous                            | All adapters use rusqlite (sync); tokio was unnecessary overhead                                     |
+| 2026-04-04 | Manual BEGIN/COMMIT over transaction()             | rusqlite transaction() needs &mut self; our API uses &self                                           |
+| 2026-04-04 | Chart.js pinned to 4.4.8                           | jsdelivr warns against SRI with wildcard version URLs                                                |
+| 2026-04-04 | Removed Copilot/GitHub API adapter                 | No reliable token count data; char/4 heuristic unreliable                                            |
+| 2026-04-04 | Pricing from models.dev/api.json                   | Live data > bundled table; cache + defaults ensure offline use                                       |
+| 2026-04-04 | input/output_cost_usd at display time              | Avoids DB migration on price changes; user overrides apply instantly                                 |
+| 2026-04-04 | source_session_id separate from session_id         | session_id is dedup key ("opencode:<msg_id>"); source_session_id is OpenCode session FK for grouping |
+| 2026-04-04 | cache tokens stored but not shown in By Model      | Reserved for future UI; suppressed via #[allow(dead_code)]                                           |
+| 2026-04-04 | add_price_override updates both pricing maps       | immediate effect without TUI restart                                                                 |
+| 2026-04-04 | settings_confirm_edit returns Option<&'static str> | allows caller to display error in status bar                                                         |
+| 2026-04-04 | startup sync via spawn_blocking + JoinHandle poll  | non-blocking; polled each event loop tick via is_finished()                                          |
 
 ## Architecture Notes
 
@@ -68,35 +69,36 @@ None.
 
 ## Tabs (index → label → shortcut)
 
-| Index | Label      | Key |
-| ----- | ---------- | --- |
-| 0     | Dashboard  | 1   |
-| 1     | By Model   | 2   |
-| 2     | By Provider| 3   |
-| 3     | By Project | 4   |
-| 4     | Timeline   | 5   |
-| 5     | Sessions   | 6   |
-| 6     | Settings   | 7   |
+| Index | Label       | Key |
+| ----- | ----------- | --- |
+| 0     | Dashboard   | 1   |
+| 1     | By Model    | 2   |
+| 2     | By Provider | 3   |
+| 3     | By Project  | 4   |
+| 4     | Timeline    | 5   |
+| 5     | Sessions    | 6   |
+| 6     | Settings    | 7   |
 
 ## Settings Items (index → label → interaction)
 
-| Index | Label          | Interaction                                  |
-| ----- | -------------- | -------------------------------------------- |
-| 0     | OpenCode sync  | Space to toggle                              |
-| 1     | Report path    | Enter to edit text field                     |
-| 2     | Price override | Enter to enter model:in:out, updates config  |
+| Index | Label          | Interaction                                     |
+| ----- | -------------- | ----------------------------------------------- |
+| 0     | OpenCode sync  | Space to toggle                                 |
+| 1     | Report path    | Enter to edit text field                        |
+| 2     | Price override | Enter to enter model:in:out, updates config     |
 | 3     | Reset DB       | Enter (arm) → Enter again (execute), Esc=cancel |
 
 ## Sync Adapters
 
-| Source   | Status      | DB/File Location                         | Token Source       |
-| -------- | ----------- | ---------------------------------------- | ------------------ |
-| OpenCode | Working     | `%APPDATA%\opencode\opencode.db`         | Direct from DB     |
+| Source   | Status        | DB/File Location                      | Token Source        |
+| -------- | ------------- | ------------------------------------- | ------------------- |
+| OpenCode | Working       | `%APPDATA%\opencode\opencode.db`      | Direct from DB      |
 | Zed      | N/A (no data) | `%LOCALAPPDATA%\Zed\db\0-stable\1\db` | No token data in DB |
 
 ## Pricing Module (`src/pricing.rs`)
 
 Fallback chain (lowest → highest priority):
+
 1. `pricing::bundled_defaults()` -- ~30 well-known models hard-coded
 2. `pricing::load(data_dir)` -- `models_cache.json` from previous sync
 3. `config.toml [pricing]` -- user overrides (always win)
@@ -107,6 +109,7 @@ fresh data and update the cache.
 ## Test Coverage
 
 34 tests passing:
+
 - `config::tests` -- pricing, project resolution, normalise_provider
 - `db::tests` -- open, insert, dedup, summary, models, projects, daily_costs, recalculate
 - `sync::tests` -- normalise_provider (7 tests for all provider patterns)

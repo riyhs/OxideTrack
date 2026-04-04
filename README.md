@@ -5,15 +5,9 @@ A lightweight terminal dashboard that aggregates AI token usage from
 models you use most, and how your usage trends over time -- without sending
 any data anywhere.
 
-```
- ┌─ OxideTrack v0.1.0 ─── OpenCode ───────────────────────────────────┐
- │ [Dashboard] [By Model] [By Provider] [By Project] [Timeline]       │
- ├────────┬────────┬────────┬────────┬────────────────────────────────┤
- │ Today  │ 7 Days │30 Days │90 Days │ 1 Year                        │
- │ 12.4k  │ 84.2k  │ 340.1k │  1.2M  │   4.8M                       │
- │ $0.19  │ $1.26  │ $5.10  │$18.00  │ $72.00                        │
- └────────┴────────┴────────┴────────┴────────────────────────────────┘
-```
+<div align="center">
+  <img src="docs/screenshots/oxtrack.gif" alt="OxideTrack TUI Dashboard" width="600">
+</div>
 
 ---
 
@@ -46,7 +40,7 @@ delete at any time. The HTML export is a self-contained static file with no
 analytics, tracking, or external requests beyond the Chart.js CDN (pinned to
 an exact version for security).
 
-The source code is small enough to audit in an afternoon -- about 1,500 lines
+The source code is small enough to audit in an afternoon -- about 3,200 lines
 of Rust across 11 files.
 
 ---
@@ -58,7 +52,7 @@ of Rust across 11 files.
 Requires [Rust](https://rustup.rs/) 1.78 or later.
 
 ```sh
-git clone https://github.com/YOUR_USER/oxidetrack.git
+git clone https://github.com/riyhs/oxidetrack.git
 cd oxidetrack
 cargo build --release
 ```
@@ -101,30 +95,34 @@ On first run, OxideTrack creates a config file and an empty database.
 
 ## Commands
 
-| Command                          | Description                                   |
-| -------------------------------- | --------------------------------------------- |
-| `oxtrack` or `oxtrack dashboard` | Open the interactive TUI dashboard             |
-| `oxtrack sync`                   | Pull latest token data and refresh pricing     |
-| `oxtrack export -o FILE [-d N]`  | Export an HTML report (default: 30 days)        |
-| `oxtrack inspect PATH`           | Print the schema of a source SQLite database    |
+| Command                          | Description                                  |
+| -------------------------------- | -------------------------------------------- |
+| `oxtrack` or `oxtrack dashboard` | Open the interactive TUI dashboard           |
+| `oxtrack sync`                   | Pull latest token data and refresh pricing   |
+| `oxtrack export -o FILE [-d N]`  | Export an HTML report (default: 30 days)     |
+| `oxtrack inspect PATH`           | Print the schema of a source SQLite database |
 
 ---
 
 ## TUI Keyboard Shortcuts
 
-| Key               | Action                |
-| ----------------- | --------------------- |
-| `Tab` / `Right`   | Next tab              |
-| `Shift+Tab` / `Left` | Previous tab       |
-| `1` -- `5`        | Jump to tab           |
-| `Down` / `j`      | Scroll table down     |
-| `Up` / `k`        | Scroll table up       |
-| `]` or `+`        | Next time range       |
-| `[` or `-`        | Previous time range   |
-| `s`               | Sync now              |
-| `e`               | Export HTML report     |
-| `?`               | Toggle help bar       |
-| `q` / `Esc`       | Quit                  |
+| Key                  | Action                                     |
+| -------------------- | ------------------------------------------ |
+| `Tab` / `Right`      | Next tab                                   |
+| `Shift+Tab` / `Left` | Previous tab                               |
+| `1` -- `7`           | Jump to tab                                |
+| `Down` / `j`         | Scroll table down                          |
+| `Up` / `k`           | Scroll table up                            |
+| `]` or `+`           | Next time range                            |
+| `[` or `-`           | Previous time range                        |
+| `s`                  | Sync now                                   |
+| `e`                  | Export HTML report                         |
+| `c`                  | Export CSV                                 |
+| `w`                  | Save settings (Settings tab)               |
+| `Space`              | Toggle setting (Settings tab)              |
+| `Enter`              | Edit field / confirm action (Settings tab) |
+| `?`                  | Toggle help bar                            |
+| `q` / `Esc`          | Quit                                       |
 
 ---
 
@@ -132,10 +130,10 @@ On first run, OxideTrack creates a config file and an empty database.
 
 The config file is created automatically on first run:
 
-| OS      | Path                                        |
-| ------- | ------------------------------------------- |
-| Windows | `%APPDATA%\oxidetrack\config.toml`          |
-| Linux   | `~/.local/share/oxidetrack/config.toml`     |
+| OS      | Path                                                   |
+| ------- | ------------------------------------------------------ |
+| Windows | `%APPDATA%\oxidetrack\config.toml`                     |
+| Linux   | `~/.local/share/oxidetrack/config.toml`                |
 | macOS   | `~/Library/Application Support/oxidetrack/config.toml` |
 
 ### Example `config.toml`
@@ -168,6 +166,7 @@ each time you run `oxtrack sync`. The data is cached locally at
 `<data_dir>/models_cache.json` so subsequent runs do not need network access.
 
 Fallback chain:
+
 1. Live fetch from `https://models.dev/api.json`
 2. Local cache file
 3. Bundled defaults (covers ~30 popular Anthropic, OpenAI, Google, DeepSeek, and Mistral models)
@@ -179,9 +178,9 @@ User overrides in `config.toml [pricing]` always take precedence over all three.
 OxideTrack auto-discovers these paths. Override them in config if discovery
 fails or your installation is non-standard.
 
-| Source   | Default Path (Windows)                        |
-| -------- | --------------------------------------------- |
-| OpenCode | `%APPDATA%\opencode\opencode.db`              |
+| Source   | Default Path (Windows)           |
+| -------- | -------------------------------- |
+| OpenCode | `%APPDATA%\opencode\opencode.db` |
 
 ---
 
@@ -211,6 +210,8 @@ renders five views:
 - **By Provider** -- same, grouped by provider (Anthropic, OpenAI, etc.).
 - **By Project** -- same, grouped by project / working directory.
 - **Timeline** -- sparkline charts for daily token volume and cost.
+- **Sessions** -- session-level detail table with duration and model info.
+- **Settings** -- interactive config editor: toggle sources, set export path, add price overrides, reset DB.
 
 Each view supports five time ranges: Today, 7 days, 30 days, 90 days,
 and 1 year.
@@ -241,10 +242,10 @@ output to update the adapter SQL if needed.
 
 The aggregation database lives at:
 
-| OS      | Path                                            |
-| ------- | ----------------------------------------------- |
-| Windows | `%APPDATA%\oxidetrack\usage.db`                 |
-| Linux   | `~/.local/share/oxidetrack/usage.db`            |
+| OS      | Path                                                |
+| ------- | --------------------------------------------------- |
+| Windows | `%APPDATA%\oxidetrack\usage.db`                     |
+| Linux   | `~/.local/share/oxidetrack/usage.db`                |
 | macOS   | `~/Library/Application Support/oxidetrack/usage.db` |
 
 It is a plain SQLite file. You can query it directly:
@@ -305,8 +306,36 @@ Contributions are welcome. Please:
 
 ---
 
+## Feature Checklist
+
+### Implemented
+
+- [x] OpenCode SQLite sync (incremental, deduplicated)
+- [x] TUI dashboard with 7 tabs (Dashboard, By Model, By Provider, By Project, Timeline, Sessions, Settings)
+- [x] 5 time ranges (1 day, 7 days, 30 days, 90 days, 1 year)
+- [x] Live pricing from models.dev with local cache and bundled defaults
+- [x] HTML export with interactive Chart.js charts
+- [x] CSV export
+- [x] Interactive Settings tab (toggle sources, edit export path, add price overrides, reset DB)
+- [x] Auto-sync on startup
+- [x] Manual sync from TUI (background, non-blocking)
+- [x] Schema discovery (`oxtrack inspect`)
+- [x] Cost recalculation (`oxtrack recalc`)
+- [x] Privacy-first (no content, no PII, no telemetry)
+
+### Planned / Future
+
+- [ ] Zed editor sync (waiting for token data in Zed DB)
+- [ ] PDF export
+
+---
+
+## Disclaimer
+
+OxideTrack is **not** built by the OpenCode team and is **not** affiliated with OpenCode in any way.
+
+---
+
 ## License
 
-This project is not yet licensed. A license will be added before the first
-public release. If you intend to use this in production, please wait for a
-license to be published or open an issue.
+MIT License -- see [`LICENSE.txt`](LICENSE.txt). Copyright (c) 2026 Riyaldi Hasan.
