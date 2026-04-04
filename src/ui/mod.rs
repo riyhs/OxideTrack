@@ -99,7 +99,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
 
     // ── Settings editing mode ─────────────────────────────────────────────────
     // When editing a text field in Settings, keys go to the edit buffer
-    if app.selected_tab == 5 && app.settings_editing {
+    if app.selected_tab == 6 && app.settings_editing {
         match key.code {
             KeyCode::Esc => {
                 app.settings_cancel_edit();
@@ -121,7 +121,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
     }
 
     // ── Settings tab navigation ───────────────────────────────────────────────
-    if app.selected_tab == 5 {
+    if app.selected_tab == 6 {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
             KeyCode::Tab | KeyCode::Right => app.next_tab(),
@@ -170,7 +170,11 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                 app.selected_tab = 4;
                 app.table_state.select(Some(0));
             }
-            KeyCode::Char('6') => {} // already on settings
+            KeyCode::Char('6') => {
+                app.selected_tab = 5;
+                app.table_state.select(Some(0));
+            }
+            KeyCode::Char('7') => {} // already on settings
             KeyCode::Char('s') => {
                 app.status = "Syncing...".into();
                 let cfg = app.config.clone();
@@ -229,6 +233,10 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         }
         KeyCode::Char('6') => {
             app.selected_tab = 5;
+            app.table_state.select(Some(0));
+        }
+        KeyCode::Char('7') => {
+            app.selected_tab = 6;
         }
 
         // Table row navigation
@@ -271,7 +279,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             }
         }
 
-        // Export
+        // Export HTML
         KeyCode::Char('e') => {
             let days = app.current_days();
             let output = app.config.export_file_path();
@@ -286,10 +294,27 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             }
         }
 
+        // Export CSV
+        KeyCode::Char('c') => {
+            let days = app.current_days();
+            let output = {
+                let base = app.config.export_file_path();
+                base.with_extension("csv")
+            };
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            let db = lock_db(&db);
+            match export::write_csv(&db, days, &output) {
+                Ok(_) => app.status = format!("CSV exported -> {}", output.display()),
+                Err(e) => app.status = format!("CSV export error: {:#}", e),
+            }
+        }
+
         // Help toggle
         KeyCode::Char('?') => {
             app.status =
-                "Keys: Tab/1-6 tabs  j/k rows  []/+- range  s sync  e export  q quit".into();
+                "Keys: Tab/1-7 tabs  j/k rows  []/+- range  s sync  e export  c csv  q quit".into();
         }
 
         _ => {}

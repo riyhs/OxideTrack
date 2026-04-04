@@ -41,6 +41,60 @@ pub fn write_html(r: &Report, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Write raw usage records as a CSV file.
+///
+/// Columns: `recorded_at,source,provider,model,project,input_tokens,output_tokens,
+///           cache_read_tokens,cache_write_tokens,cost_usd,source_session_id`
+pub fn write_csv(db: &Database, days: i64, output: &Path) -> Result<()> {
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let records = db.raw_for_csv(days)?;
+
+    let mut csv = String::from(
+        "recorded_at,source,provider,model,project,input_tokens,output_tokens,\
+         cache_read_tokens,cache_write_tokens,cost_usd,source_session_id\n",
+    );
+
+    for r in &records {
+        csv.push_str(&csv_field(&r.recorded_at));
+        csv.push(',');
+        csv.push_str(&csv_field(&r.source));
+        csv.push(',');
+        csv.push_str(&csv_field(&r.provider));
+        csv.push(',');
+        csv.push_str(&csv_field(&r.model));
+        csv.push(',');
+        csv.push_str(&csv_field(r.project.as_deref().unwrap_or("")));
+        csv.push(',');
+        csv.push_str(&r.input_tokens.to_string());
+        csv.push(',');
+        csv.push_str(&r.output_tokens.to_string());
+        csv.push(',');
+        csv.push_str(&r.cache_read_tokens.to_string());
+        csv.push(',');
+        csv.push_str(&r.cache_write_tokens.to_string());
+        csv.push(',');
+        csv.push_str(&format!("{:.8}", r.cost_usd));
+        csv.push(',');
+        csv.push_str(&csv_field(r.source_session_id.as_deref().unwrap_or("")));
+        csv.push('\n');
+    }
+
+    std::fs::write(output, csv)?;
+    Ok(())
+}
+
+/// Quote a CSV field value if it contains commas, quotes, or newlines.
+fn csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
 fn render_html(r: &Report) -> String {
     let model_rows = r
         .models

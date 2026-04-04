@@ -8,14 +8,17 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageRecord {
-    pub source: String,   // "opencode" | "zed" | "copilot"
+    pub source: String,   // "opencode" | "zed"
     pub provider: String, // "anthropic" | "openai" | "google" | "ollama"
     pub model: String,
     pub project: Option<String>,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
     pub cost_usd: f64,
-    pub session_id: Option<String>, // dedup key from source
+    pub session_id: Option<String>, // dedup key ("opencode:<msg_id>")
+    pub source_session_id: Option<String>, // OpenCode session FK for grouping
     pub recorded_at: String,        // RFC 3339
 }
 
@@ -35,6 +38,10 @@ pub struct ModelRow {
     pub total_tokens: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    #[allow(dead_code)]
+    pub cache_read_tokens: i64,
+    #[allow(dead_code)]
+    pub cache_write_tokens: i64,
     /// Total recorded cost (stored at sync time).
     pub cost_usd: f64,
     /// Cost for input tokens at the current pricing rate (computed in App::reload).
@@ -42,6 +49,45 @@ pub struct ModelRow {
     /// Cost for output tokens at the current pricing rate (computed in App::reload).
     pub output_cost_usd: f64,
     pub request_count: i64,
+}
+
+/// One row in the Sessions tab: one OpenCode session aggregated.
+#[derive(Debug, Clone)]
+pub struct SessionRow {
+    pub source_session_id: String,
+    pub project: Option<String>,
+    pub primary_model: String,
+    pub total_tokens: i64,
+    pub cost_usd: f64,
+    /// Duration in seconds (max(recorded_at) - min(recorded_at) per session).
+    pub duration_secs: i64,
+    pub request_count: i64,
+    /// Earliest message timestamp (RFC 3339 or "YYYY-MM-DDTHH:MM:SS").
+    pub started_at: String,
+}
+
+/// One bucket in the hourly heatmap (hour 0–23).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct HourlyBucket {
+    pub hour: u8, // 0-23
+    pub total_tokens: i64,
+}
+
+/// Raw record for CSV export.
+#[derive(Debug, Clone)]
+pub struct RawRecord {
+    pub recorded_at: String,
+    pub source: String,
+    pub provider: String,
+    pub model: String,
+    pub project: Option<String>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub cost_usd: f64,
+    pub source_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,16 +139,16 @@ impl Database {
         self.conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS usage_records (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                source       TEXT    NOT NULL,
-                provider     TEXT    NOT NULL,
-                model        TEXT    NOT NULL,
-                project      TEXT,
-                input_tokens  INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cost_usd     REAL    NOT NULL DEFAULT 0.0,
-                session_id   TEXT,
-                recorded_at  TEXT    NOT NULL
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                source             TEXT    NOT NULL,
+                provider           TEXT    NOT NULL,
+                model              TEXT    NOT NULL,
+                project            TEXT,
+                input_tokens       INTEGER NOT NULL DEFAULT 0,
+                output_tokens      INTEGER NOT NULL DEFAULT 0,
+                cost_usd           REAL    NOT NULL DEFAULT 0.0,
+                session_id         TEXT,
+                recorded_at        TEXT    NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_recorded_at ON usage_records(recorded_at);
             CREATE INDEX IF NOT EXISTS idx_source      ON usage_records(source);
@@ -119,7 +165,39 @@ impl Database {
             );
         ",
         )?;
+
+        // Idempotent column additions (ALTER TABLE ADD COLUMN IF NOT EXISTS not supported in SQLite).
+        self.add_column_if_not_exists(
+            "usage_records",
+            "cache_read_tokens",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.add_column_if_not_exists(
+            "usage_records",
+            "cache_write_tokens",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.add_column_if_not_exists("usage_records", "source_session_id", "TEXT")?;
+
         Ok(())
+    }
+
+    /// Add a column to a table only if it doesn't already exist.
+    /// SQLite does not support `ALTER TABLE ADD COLUMN IF NOT EXISTS`; we
+    /// detect the "duplicate column name" error and treat it as success.
+    fn add_column_if_not_exists(&self, table: &str, column: &str, def: &str) -> Result<()> {
+        let sql = format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, def);
+        match self.conn.execute_batch(&sql) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let msg = e.to_string().to_lowercase();
+                if msg.contains("duplicate column name") {
+                    Ok(()) // already exists — fine
+                } else {
+                    Err(e.into())
+                }
+            }
+        }
     }
 
     // ─── Writes ───────────────────────────────────────────────────────────────
@@ -149,8 +227,9 @@ impl Database {
             let n = self.conn.execute(
                 "INSERT OR IGNORE INTO usage_records
                  (source, provider, model, project, input_tokens, output_tokens,
-                  cost_usd, session_id, recorded_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                  cache_read_tokens, cache_write_tokens,
+                  cost_usd, session_id, source_session_id, recorded_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     r.source,
                     r.provider,
@@ -158,8 +237,11 @@ impl Database {
                     r.project,
                     r.input_tokens,
                     r.output_tokens,
+                    r.cache_read_tokens,
+                    r.cache_write_tokens,
                     r.cost_usd,
                     r.session_id,
+                    r.source_session_id,
                     r.recorded_at,
                 ],
             )?;
@@ -310,6 +392,8 @@ impl Database {
                 SUM(input_tokens + output_tokens),
                 SUM(input_tokens),
                 SUM(output_tokens),
+                SUM(cache_read_tokens),
+                SUM(cache_write_tokens),
                 SUM(cost_usd),
                 COUNT(*)
              FROM usage_records
@@ -324,10 +408,12 @@ impl Database {
                 total_tokens: row.get(2)?,
                 input_tokens: row.get(3)?,
                 output_tokens: row.get(4)?,
-                cost_usd: row.get(5)?,
+                cache_read_tokens: row.get(5)?,
+                cache_write_tokens: row.get(6)?,
+                cost_usd: row.get(7)?,
                 input_cost_usd: 0.0,  // populated by App::reload()
                 output_cost_usd: 0.0, // populated by App::reload()
-                request_count: row.get(6)?,
+                request_count: row.get(8)?,
             })
         })?;
         Ok(rows
@@ -460,6 +546,133 @@ impl Database {
             })
             .collect())
     }
+
+    /// Aggregate sessions by `source_session_id`.
+    /// `duration_secs` is the span between the earliest and latest message in
+    /// the session.  We strip the UTC offset before passing to SQLite's
+    /// `strftime` because SQLite cannot parse the `+00:00` suffix produced by
+    /// `chrono::Utc::now().to_rfc3339()`.
+    pub fn by_session(&self, days: i64) -> Result<Vec<SessionRow>> {
+        let since = Self::since(days);
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                r.source_session_id,
+                COALESCE(r.project, 'Unknown') AS project,
+                (SELECT r2.model FROM usage_records r2
+                 WHERE r2.source_session_id = r.source_session_id
+                 GROUP BY r2.model
+                 ORDER BY SUM(r2.input_tokens + r2.output_tokens) DESC
+                 LIMIT 1) AS primary_model,
+                SUM(r.input_tokens + r.output_tokens) AS total_tokens,
+                SUM(r.cost_usd) AS cost_usd,
+                CAST(
+                    COALESCE(
+                        strftime('%s', substr(MAX(r.recorded_at), 1, 19))
+                        - strftime('%s', substr(MIN(r.recorded_at), 1, 19)),
+                        0
+                    ) AS INTEGER
+                ) AS duration_secs,
+                COUNT(*) AS request_count,
+                MIN(r.recorded_at) AS started_at
+             FROM usage_records r
+             WHERE r.recorded_at >= ?1
+               AND r.source_session_id IS NOT NULL
+             GROUP BY r.source_session_id
+             ORDER BY started_at DESC",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok(SessionRow {
+                source_session_id: row.get(0)?,
+                project: row.get(1)?,
+                primary_model: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                total_tokens: row.get(3)?,
+                cost_usd: row.get(4)?,
+                duration_secs: row.get(5)?,
+                request_count: row.get(6)?,
+                started_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed session row: {}", e);
+                    None
+                }
+            })
+            .collect())
+    }
+
+    /// Aggregate total tokens by hour-of-day (0–23) for the given period.
+    /// Returns a vec of 24 entries (one per hour), even if some hours are zero.
+    pub fn hourly_usage(&self, days: i64) -> Result<Vec<HourlyBucket>> {
+        let since = Self::since(days);
+        let mut stmt = self.conn.prepare(
+            "SELECT CAST(strftime('%H', recorded_at) AS INTEGER) AS hour,
+                SUM(input_tokens + output_tokens)
+             FROM usage_records
+             WHERE recorded_at >= ?1
+             GROUP BY hour
+             ORDER BY hour ASC",
+        )?;
+        let found: Vec<(u8, i64)> = stmt
+            .query_map(params![since], |row| {
+                Ok((row.get::<_, i64>(0)? as u8, row.get(1)?))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        // Build a full 24-slot array, defaulting missing hours to 0.
+        let mut buckets: Vec<HourlyBucket> = (0u8..24)
+            .map(|h| HourlyBucket {
+                hour: h,
+                total_tokens: 0,
+            })
+            .collect();
+        for (h, tokens) in found {
+            if (h as usize) < 24 {
+                buckets[h as usize].total_tokens = tokens;
+            }
+        }
+        Ok(buckets)
+    }
+
+    /// Fetch raw records for CSV export, ordered by `recorded_at`.
+    pub fn raw_for_csv(&self, days: i64) -> Result<Vec<RawRecord>> {
+        let since = Self::since(days);
+        let mut stmt = self.conn.prepare(
+            "SELECT recorded_at, source, provider, model, project,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cost_usd, source_session_id
+             FROM usage_records
+             WHERE recorded_at >= ?1
+             ORDER BY recorded_at ASC",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok(RawRecord {
+                recorded_at: row.get(0)?,
+                source: row.get(1)?,
+                provider: row.get(2)?,
+                model: row.get(3)?,
+                project: row.get(4)?,
+                input_tokens: row.get(5)?,
+                output_tokens: row.get(6)?,
+                cache_read_tokens: row.get(7)?,
+                cache_write_tokens: row.get(8)?,
+                cost_usd: row.get(9)?,
+                source_session_id: row.get(10)?,
+            })
+        })?;
+        Ok(rows
+            .filter_map(|r| match r {
+                Ok(row) => Some(row),
+                Err(e) => {
+                    eprintln!("warn: skipped malformed raw row: {}", e);
+                    None
+                }
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -483,8 +696,11 @@ mod tests {
             project: Some("TestProject".to_string()),
             input_tokens: input,
             output_tokens: output,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             cost_usd: 0.05,
             session_id: Some(session_id.to_string()),
+            source_session_id: None,
             recorded_at: chrono::Utc::now().to_rfc3339(),
         }
     }

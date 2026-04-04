@@ -1,5 +1,8 @@
 use crate::config::Config;
-use crate::db::{DailyUsage, Database, ModelRow, ProjectRow, ProviderRow, SourceRow, UsageSummary};
+use crate::db::{
+    DailyUsage, Database, HourlyBucket, ModelRow, ProjectRow, ProviderRow, SessionRow, SourceRow,
+    UsageSummary,
+};
 use ratatui::widgets::TableState;
 
 pub const TABS: &[&str] = &[
@@ -8,6 +11,7 @@ pub const TABS: &[&str] = &[
     "By Provider",
     "By Project",
     "Timeline",
+    "Sessions",
     "Settings",
 ];
 
@@ -34,6 +38,8 @@ pub struct App {
     pub projects: Vec<ProjectRow>,
     pub sources: Vec<SourceRow>,
     pub daily: Vec<DailyUsage>,
+    pub sessions: Vec<SessionRow>,
+    pub hourly: Vec<HourlyBucket>,
 
     // Settings tab state
     /// Currently selected settings item index (0-4)
@@ -73,11 +79,13 @@ impl App {
             projects: Vec::new(),
             sources: Vec::new(),
             daily: Vec::new(),
+            sessions: Vec::new(),
+            hourly: Vec::new(),
             settings_selected: 0,
             settings_editing: false,
             settings_edit_buffer: String::new(),
             settings_dirty: false,
-            status: "Press ? for help  |  s = sync  |  e = export  |  q = quit".into(),
+            status: "Press ? for help  |  s = sync  |  e = export  |  c = csv  |  q = quit".into(),
             should_quit: false,
             needs_clear: false,
         };
@@ -128,6 +136,8 @@ impl App {
         self.projects = db.by_project(days).unwrap_or_default();
         self.sources = db.by_source(days).unwrap_or_default();
         self.daily = db.daily_usage(days).unwrap_or_default();
+        self.sessions = db.by_session(days).unwrap_or_default();
+        self.hourly = db.hourly_usage(days).unwrap_or_default();
 
         // Reset table scroll on reload
         self.table_state.select(Some(0));
@@ -192,6 +202,7 @@ impl App {
             1 => self.models.len(),
             2 => self.providers.len(),
             3 => self.projects.len(),
+            5 => self.sessions.len(),
             _ => 0,
         }
     }
@@ -270,6 +281,30 @@ pub fn fmt_cost(c: f64) -> String {
     }
 }
 
+/// Format a duration in seconds as a human-readable string.
+/// Examples: "45s", "5m 30s", "2h 10m".
+pub fn fmt_duration(secs: i64) -> String {
+    if secs < 60 {
+        format!("{}s", secs)
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{}m", m)
+        } else {
+            format!("{}m {}s", m, s)
+        }
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{}h", h)
+        } else {
+            format!("{}h {}m", h, m)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +343,15 @@ mod tests {
     fn test_fmt_cost_large() {
         assert_eq!(fmt_cost(1.5), "$1.50");
         assert_eq!(fmt_cost(42.99), "$42.99");
+    }
+
+    #[test]
+    fn test_fmt_duration() {
+        assert_eq!(fmt_duration(0), "0s");
+        assert_eq!(fmt_duration(45), "45s");
+        assert_eq!(fmt_duration(60), "1m");
+        assert_eq!(fmt_duration(330), "5m 30s");
+        assert_eq!(fmt_duration(3600), "1h");
+        assert_eq!(fmt_duration(7800), "2h 10m");
     }
 }

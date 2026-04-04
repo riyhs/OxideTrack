@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{fmt_cost, fmt_tokens, App, TABS};
+use crate::app::{fmt_cost, fmt_duration, fmt_tokens, App, TABS};
 use crate::config::Config;
 
 // ─── Palette ──────────────────────────────────────────────────────────────────
@@ -85,7 +85,8 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
         2 => draw_by_provider(frame, app, area),
         3 => draw_by_project(frame, app, area),
         4 => draw_timeline(frame, app, area),
-        5 => draw_settings(frame, app, area),
+        5 => draw_sessions(frame, app, area),
+        6 => draw_settings(frame, app, area),
         _ => {}
     }
 }
@@ -224,6 +225,7 @@ fn draw_source_breakdown(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
     let header = Row::new([
         "Model", "Provider", "Tokens", "In Tkns", "Out Tkns", "In $", "Out $", "Total $", "Reqs",
+        "Avg/Req",
     ])
     .style(Style::default().fg(C_ACCENT).bold())
     .bottom_margin(1);
@@ -232,6 +234,11 @@ fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
         .models
         .iter()
         .map(|m| {
+            let avg_per_req = if m.request_count > 0 {
+                fmt_tokens(m.total_tokens / m.request_count)
+            } else {
+                "—".to_string()
+            };
             Row::new(vec![
                 Cell::from(m.model.clone()).style(Style::default().fg(C_HEAD)),
                 Cell::from(m.provider.clone()).style(Style::default().fg(C_DIM)),
@@ -242,20 +249,22 @@ fn draw_by_model(frame: &mut Frame, app: &App, area: Rect) {
                 Cell::from(fmt_cost(m.output_cost_usd)).style(Style::default().fg(C_DIM)),
                 Cell::from(fmt_cost(m.cost_usd)).style(Style::default().fg(C_WARN)),
                 Cell::from(m.request_count.to_string()).style(Style::default().fg(C_DIM)),
+                Cell::from(avg_per_req).style(Style::default().fg(C_DIM)),
             ])
         })
         .collect();
 
     let widths = [
-        Constraint::Percentage(22), // Model
-        Constraint::Percentage(10), // Provider
+        Constraint::Percentage(20), // Model
+        Constraint::Percentage(9),  // Provider
         Constraint::Percentage(8),  // Tokens
-        Constraint::Percentage(8),  // In Tkns
-        Constraint::Percentage(8),  // Out Tkns
-        Constraint::Percentage(9),  // In $
-        Constraint::Percentage(9),  // Out $
-        Constraint::Percentage(9),  // Total $
-        Constraint::Percentage(7),  // Reqs
+        Constraint::Percentage(7),  // In Tkns
+        Constraint::Percentage(7),  // Out Tkns
+        Constraint::Percentage(8),  // In $
+        Constraint::Percentage(8),  // Out $
+        Constraint::Percentage(8),  // Total $
+        Constraint::Percentage(6),  // Reqs
+        Constraint::Percentage(8),  // Avg/Req
     ];
 
     let title = format!(" By Model — {} ", app.current_range_label());
@@ -360,7 +369,11 @@ fn draw_by_project(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .constraints([
+            Constraint::Percentage(40),
+            Constraint::Percentage(30),
+            Constraint::Percentage(30),
+        ])
         .split(area);
 
     // Token sparkline
@@ -401,6 +414,100 @@ fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(C_WARN));
 
     frame.render_widget(cost_sparkline, chunks[1]);
+
+    // Hourly heatmap sparkline (24 buckets: hours 0-23)
+    let hourly_data: Vec<u64> = app.hourly.iter().map(|b| b.total_tokens as u64).collect();
+    let hourly_max = hourly_data.iter().copied().max().unwrap_or(1);
+
+    let hourly_sparkline = Sparkline::default()
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Tokens by hour-of-day (0h → 23h) ")
+                .border_style(Style::default().fg(C_DIM)),
+        )
+        .data(&hourly_data)
+        .max(hourly_max)
+        .style(Style::default().fg(C_GOOD));
+
+    frame.render_widget(hourly_sparkline, chunks[2]);
+}
+
+// ─── Sessions ─────────────────────────────────────────────────────────────────
+
+fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
+    let header = Row::new([
+        "Session ID",
+        "Project",
+        "Model",
+        "Tokens",
+        "Cost",
+        "Duration",
+        "Reqs",
+        "Started",
+    ])
+    .style(Style::default().fg(C_ACCENT).bold())
+    .bottom_margin(1);
+
+    let rows: Vec<Row> = app
+        .sessions
+        .iter()
+        .map(|s| {
+            // Show only the last 8 chars of the session ID for brevity
+            let short_id = if s.source_session_id.len() > 8 {
+                s.source_session_id[s.source_session_id.len() - 8..].to_string()
+            } else {
+                s.source_session_id.clone()
+            };
+
+            // Format started_at as "MM-DD HH:MM"
+            let started = if s.started_at.len() >= 16 {
+                // "YYYY-MM-DDTHH:MM" → "MM-DD HH:MM"
+                let no_tz = &s.started_at[..16]; // "YYYY-MM-DDTHH:MM"
+                format!("{} {}", &no_tz[5..10], &no_tz[11..16])
+            } else {
+                s.started_at.clone()
+            };
+
+            let project = s.project.clone().unwrap_or_else(|| "Unknown".to_string());
+
+            Row::new(vec![
+                Cell::from(short_id).style(Style::default().fg(C_DIM)),
+                Cell::from(project).style(Style::default().fg(C_HEAD)),
+                Cell::from(s.primary_model.clone()).style(Style::default().fg(C_DIM)),
+                Cell::from(fmt_tokens(s.total_tokens)).style(Style::default().fg(C_GOOD)),
+                Cell::from(fmt_cost(s.cost_usd)).style(Style::default().fg(C_WARN)),
+                Cell::from(fmt_duration(s.duration_secs)).style(Style::default().fg(C_DIM)),
+                Cell::from(s.request_count.to_string()).style(Style::default().fg(C_DIM)),
+                Cell::from(started).style(Style::default().fg(C_DIM)),
+            ])
+        })
+        .collect();
+
+    let widths = [
+        Constraint::Percentage(10), // Session ID (short)
+        Constraint::Percentage(18), // Project
+        Constraint::Percentage(20), // Model
+        Constraint::Percentage(8),  // Tokens
+        Constraint::Percentage(9),  // Cost
+        Constraint::Percentage(9),  // Duration
+        Constraint::Percentage(6),  // Reqs
+        Constraint::Percentage(13), // Started
+    ];
+
+    let title = format!(" Sessions — {} ", app.current_range_label());
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(Style::default().fg(C_DIM)),
+        )
+        .highlight_style(Style::default().bg(Color::Rgb(45, 55, 72)).fg(Color::White))
+        .highlight_symbol(symbols::scrollbar::VERTICAL.end);
+
+    frame.render_stateful_widget(table, area, &mut app.table_state.clone());
 }
 
 // ─── Settings ─────────────────────────────────────────────────────────────────

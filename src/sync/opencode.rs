@@ -125,10 +125,12 @@ fn read_standard_schema(
         "SELECT
              m.id,
              m.session_id,
-             json_extract(m.data, '$.modelID')                    AS model,
-             json_extract(m.data, '$.providerID')                 AS provider_id,
-             COALESCE(json_extract(m.data, '$.tokens.input'), 0)  AS input_tokens,
-             COALESCE(json_extract(m.data, '$.tokens.output'), 0) AS output_tokens,
+             json_extract(m.data, '$.modelID')                       AS model,
+             json_extract(m.data, '$.providerID')                    AS provider_id,
+             COALESCE(json_extract(m.data, '$.tokens.input'), 0)     AS input_tokens,
+             COALESCE(json_extract(m.data, '$.tokens.output'), 0)    AS output_tokens,
+             COALESCE(json_extract(m.data, '$.tokens.cacheRead'), 0) AS cache_read,
+             COALESCE(json_extract(m.data, '$.tokens.cacheWrite'), 0) AS cache_write,
              m.time_created,
              COALESCE(json_extract(m.data, '$.path.cwd'), s.directory) AS cwd
          FROM message m
@@ -143,19 +145,32 @@ fn read_standard_schema(
     let rows = stmt.query_map(params![since_ms], |row| {
         Ok((
             row.get::<_, String>(0)?,         // message id
-            row.get::<_, String>(1)?,         // session_id
+            row.get::<_, String>(1)?,         // session_id (FK)
             row.get::<_, Option<String>>(2)?, // model
             row.get::<_, Option<String>>(3)?, // provider_id
             row.get::<_, i64>(4)?,            // input_tokens
             row.get::<_, i64>(5)?,            // output_tokens
-            row.get::<_, i64>(6)?,            // time_created (Unix ms)
-            row.get::<_, Option<String>>(7)?, // cwd
+            row.get::<_, i64>(6)?,            // cache_read_tokens
+            row.get::<_, i64>(7)?,            // cache_write_tokens
+            row.get::<_, i64>(8)?,            // time_created (Unix ms)
+            row.get::<_, Option<String>>(9)?, // cwd
         ))
     })?;
 
     let mut records = Vec::new();
     for row in rows.filter_map(|r| r.ok()) {
-        let (msg_id, _session_id, model_opt, provider_opt, input, output, time_ms, cwd) = row;
+        let (
+            msg_id,
+            session_id,
+            model_opt,
+            provider_opt,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            time_ms,
+            cwd,
+        ) = row;
 
         let model = model_opt.unwrap_or_default();
         let raw_provider = provider_opt.unwrap_or_default();
@@ -175,7 +190,7 @@ fn read_standard_schema(
             .map(|dt| dt.to_rfc3339())
             .unwrap_or_default();
 
-        records.push(builder.build(
+        let mut record = builder.build(
             provider,
             &model,
             project,
@@ -184,7 +199,12 @@ fn read_standard_schema(
             cost,
             format!("opencode:{}", msg_id),
             &ts,
-        ));
+        );
+        // Set fields not covered by RecordBuilder::build()
+        record.source_session_id = Some(session_id);
+        record.cache_read_tokens = cache_read;
+        record.cache_write_tokens = cache_write;
+        records.push(record);
     }
     Ok(records)
 }
@@ -229,7 +249,7 @@ fn map_rows(
     let rows = stmt.query_map(params![since], |row| {
         Ok((
             row.get::<_, String>(0)?,         // message id
-            row.get::<_, String>(1)?,         // session_id
+            row.get::<_, String>(1)?,         // session_id (FK)
             row.get::<_, String>(2)?,         // model
             row.get::<_, String>(3)?,         // provider_id
             row.get::<_, i64>(4)?,            // input_tokens
@@ -241,7 +261,7 @@ fn map_rows(
 
     let mut records = Vec::new();
     for row in rows.filter_map(|r| r.ok()) {
-        let (msg_id, _session_id, model, raw_provider, input, output, ts, cwd) = row;
+        let (msg_id, session_id, model, raw_provider, input, output, ts, cwd) = row;
 
         // Provider can come from provider_id field OR be embedded in model name
         let provider = if raw_provider.is_empty() {
@@ -254,7 +274,7 @@ fn map_rows(
 
         let cost = cfg.calc_cost(&model, input, output);
 
-        records.push(builder.build(
+        let mut record = builder.build(
             provider,
             &model,
             project,
@@ -264,7 +284,9 @@ fn map_rows(
             // Use message id as dedup key so re-syncs don't double-count
             format!("opencode:{}", msg_id),
             &ts,
-        ));
+        );
+        record.source_session_id = Some(session_id);
+        records.push(record);
     }
     Ok(records)
 }

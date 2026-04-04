@@ -150,8 +150,11 @@ impl RecordBuilder {
             project,
             input_tokens: input,
             output_tokens: output,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             cost_usd: cost,
             session_id: Some(session_id.into()),
+            source_session_id: None,
             recorded_at: recorded_at.into(),
         }
     }

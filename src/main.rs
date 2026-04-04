@@ -25,7 +25,7 @@ struct Cli {
 enum Commands {
     /// Pull latest token data from all configured sources
     Sync,
-    /// Export usage report to HTML
+    /// Export usage report to HTML (or CSV with --csv)
     Export {
         /// Output file path (default: from config or data_dir/report.html)
         #[arg(short, long)]
@@ -33,6 +33,9 @@ enum Commands {
         /// Number of days to include (default: 30)
         #[arg(short, long, default_value = "30")]
         days: i64,
+        /// Export as CSV instead of HTML
+        #[arg(long)]
+        csv: bool,
     },
     /// Show interactive TUI dashboard (default)
     Dashboard,
@@ -61,14 +64,20 @@ async fn main() -> Result<()> {
             let count = sync::sync_all(&cfg, &db)?;
             println!("Done. {} new records.", count);
         }
-        Commands::Export { output, days } => {
+        Commands::Export { output, days, csv } => {
             let output = output.unwrap_or_else(|| cfg.export_file_path());
             if let Some(parent) = output.parent() {
                 std::fs::create_dir_all(parent).ok();
             }
-            let report = export::build_report(&db, days)?;
-            export::write_html(&report, &output)?;
-            println!("Report written to {}", output.display());
+            if csv {
+                let csv_path = output.with_extension("csv");
+                export::write_csv(&db, days, &csv_path)?;
+                println!("CSV written to {}", csv_path.display());
+            } else {
+                let report = export::build_report(&db, days)?;
+                export::write_html(&report, &output)?;
+                println!("Report written to {}", output.display());
+            }
         }
         Commands::Dashboard => {
             ui::run(cfg, db).await?;
