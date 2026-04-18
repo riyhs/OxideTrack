@@ -39,6 +39,13 @@ pub struct ToolUsage {
     pub call_count: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModeTime {
+    pub session_id: String,
+    pub mode: String,
+    pub duration_secs: i64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UsageSummary {
     pub total_tokens: i64,
@@ -207,6 +214,14 @@ impl Database {
                 call_count INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (session_id, tool_name)
             );
+
+            -- Agent mode time per session (built vs chat vs read vs etc)
+            CREATE TABLE IF NOT EXISTS mode_times (
+                session_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                duration_secs INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, mode)
+            );
         ",
         )?;
 
@@ -330,6 +345,25 @@ impl Database {
                     t.session_id,
                     t.tool_name,
                     t.call_count,
+                ],
+            )?;
+            inserted += 1;
+        }
+        Ok(inserted)
+    }
+
+    /// Insert or update mode time logs.
+    pub fn insert_mode_times(&self, modes: &[ModeTime]) -> Result<usize> {
+        let mut inserted = 0;
+        for m in modes {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO mode_times
+                 (session_id, mode, duration_secs)
+                 VALUES (?1, ?2, ?3)",
+                params![
+                    m.session_id,
+                    m.mode,
+                    m.duration_secs,
                 ],
             )?;
             inserted += 1;
