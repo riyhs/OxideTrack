@@ -32,6 +32,13 @@ pub struct SessionMeta {
     pub files_changed: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolUsage {
+    pub session_id: String,
+    pub tool_name: String,
+    pub call_count: i64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UsageSummary {
     pub total_tokens: i64,
@@ -192,6 +199,14 @@ impl Database {
                 deletions     INTEGER NOT NULL DEFAULT 0,
                 files_changed INTEGER NOT NULL DEFAULT 0
             );
+
+            -- Tool usage per session (from part table)
+            CREATE TABLE IF NOT EXISTS tool_usage_logs (
+                session_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                call_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (session_id, tool_name)
+            );
         ",
         )?;
 
@@ -300,6 +315,44 @@ impl Database {
             inserted += 1;
         }
         Ok(inserted)
+    }
+
+    /// Insert or update tool usage logs.
+    /// Uses INSERT OR REPLACE to upsert on (session_id, tool_name) primary key.
+    pub fn insert_tool_usage(&self, tools: &[ToolUsage]) -> Result<usize> {
+        let mut inserted = 0;
+        for t in tools {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO tool_usage_logs
+                 (session_id, tool_name, call_count)
+                 VALUES (?1, ?2, ?3)",
+                params![
+                    t.session_id,
+                    t.tool_name,
+                    t.call_count,
+                ],
+            )?;
+            inserted += 1;
+        }
+        Ok(inserted)
+    }
+
+    /// Get tool usage breakdown for sessions within the time range.
+    pub fn tool_usage_by_session(&self, days: i64) -> Result<Vec<(String, i64)>> {
+        let since = Self::since(days);
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, SUM(call_count) as total_calls
+             FROM tool_usage_logs
+             WHERE session_id IN (
+                 SELECT DISTINCT source_session_id FROM usage_records WHERE recorded_at >= ?1
+             )
+             GROUP BY session_id
+             ORDER BY total_calls DESC",
+        )?;
+        let rows = stmt.query_map(params![since], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
     /// Recalculate costs for all records using the current pricing config.

@@ -36,7 +36,7 @@ use std::collections::HashMap;
 
 use super::{normalise_provider, RecordBuilder};
 use crate::config::Config;
-use crate::db::{Database, SessionMeta};
+use crate::db::{Database, SessionMeta, ToolUsage};
 
 pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let src_path = locate_db(cfg)?;
@@ -46,7 +46,7 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let last_sync = db.get_last_sync("opencode")?.unwrap_or_default();
 
     // ── Try the "standard" schema first ───────────────────────────────────────
-    let (records, metas) = match read_standard_schema(&src, &last_sync, cfg) {
+    let (records, metas, tool_usage) = match read_standard_schema(&src, &last_sync, cfg) {
         Ok(r) => r,
         Err(e) => {
             // Fallback: try alternate column names seen in some builds
@@ -69,6 +69,9 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
 
     let inserted = db.insert_records(&records)?;
     db.insert_session_metas(&metas)?;
+    if !tool_usage.is_empty() {
+        db.insert_tool_usage(&tool_usage)?;
+    }
     db.update_sync_state("opencode")?;
     Ok(inserted)
 }
@@ -110,7 +113,7 @@ fn read_standard_schema(
     conn: &Connection,
     since: &str,
     cfg: &Config,
-) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>)> {
+) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>, Vec<ToolUsage>)> {
     let builder = RecordBuilder { source: "opencode" };
 
     // Convert RFC 3339 last_sync to Unix ms for integer comparison.
@@ -171,6 +174,30 @@ let mut stmt = conn.prepare(
 
     let mut records = Vec::new();
     let mut session_metas: HashMap<String, SessionMeta> = HashMap::new();
+    let mut tool_counts: HashMap<String, HashMap<String, i64>> = HashMap::new();
+
+    // Also fetch tool calls from the part table
+    let mut tool_stmt = conn.prepare(
+        "SELECT session_id, json_extract(data, '$.tool') AS tool_name, COUNT(*) AS calls
+         FROM part
+         WHERE json_extract(data, '$.type') = 'tool'
+           AND session_id IS NOT NULL
+           AND time_created > ?1
+         GROUP BY session_id, tool_name"
+    )?;
+    let tool_rows = tool_stmt.query_map(params![since_ms], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for tr in tool_rows.filter_map(|r| r.ok()) {
+        let (sid, tool, count) = tr;
+        if !tool.is_empty() {
+            tool_counts.entry(sid).or_default().insert(tool, count);
+        }
+    }
 
     for row in rows.filter_map(|r| r.ok()) {
         let (
@@ -241,7 +268,20 @@ let mut stmt = conn.prepare(
     }
 
     let metas: Vec<SessionMeta> = session_metas.into_values().collect();
-    Ok((records, metas))
+
+    // Convert tool_counts to ToolUsage vec
+    let mut tool_usage: Vec<ToolUsage> = Vec::new();
+    for (session_id, tools) in tool_counts {
+        for (tool_name, call_count) in tools {
+            tool_usage.push(ToolUsage {
+                session_id: session_id.clone(),
+                tool_name,
+                call_count,
+            });
+        }
+    }
+
+    Ok((records, metas, tool_usage))
 }
 
 // ── Flat-column fallback (older OpenCode builds) ──────────────────────────────
@@ -250,7 +290,7 @@ fn read_alternate_schema(
     conn: &Connection,
     since: &str,
     cfg: &Config,
-) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>)> {
+) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>, Vec<ToolUsage>)> {
     let builder = RecordBuilder { source: "opencode" };
 
     // Older builds stored columns directly on the message table
@@ -312,8 +352,8 @@ fn read_alternate_schema(
         record.source_session_id = Some(session_id);
         records.push(record);
     }
-    // No session metadata available in alternate schema
-    Ok((records, Vec::new()))
+    // No session metadata or tool usage available in alternate schema
+    Ok((records, Vec::new(), Vec::new()))
 }
 
 fn infer_provider_from_model(model: &str) -> String {
