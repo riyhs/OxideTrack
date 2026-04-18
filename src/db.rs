@@ -22,6 +22,16 @@ pub struct UsageRecord {
     pub recorded_at: String,        // RFC 3339
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMeta {
+    pub session_id: String,
+    pub parent_session_id: Option<String>,
+    pub total_tokens: i64,
+    pub additions: i64,
+    pub deletions: i64,
+    pub files_changed: i64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UsageSummary {
     pub total_tokens: i64,
@@ -60,12 +70,14 @@ pub struct SessionRow {
     pub model_count: i64,
     pub total_tokens: i64,
     pub cost_usd: f64,
-    /// Duration in seconds (max(recorded_at) - min(recorded_at) per session).
     pub duration_secs: i64,
     pub request_count: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
-    /// Earliest message timestamp (RFC 3339 or "YYYY-MM-DDTHH:MM:SS").
+    pub parent_session_id: String,
+    pub additions: i64,
+    pub deletions: i64,
+    pub files_changed: i64,
     pub started_at: String,
 }
 
@@ -149,13 +161,17 @@ impl Database {
                 project            TEXT,
                 input_tokens       INTEGER NOT NULL DEFAULT 0,
                 output_tokens      INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
                 cost_usd           REAL    NOT NULL DEFAULT 0.0,
                 session_id         TEXT,
+                source_session_id TEXT,
                 recorded_at        TEXT    NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_recorded_at ON usage_records(recorded_at);
             CREATE INDEX IF NOT EXISTS idx_source      ON usage_records(source);
             CREATE INDEX IF NOT EXISTS idx_project     ON usage_records(project);
+            CREATE INDEX IF NOT EXISTS idx_source_session ON usage_records(source_session_id);
 
             -- Prevent duplicate imports of the same message
             CREATE UNIQUE INDEX IF NOT EXISTS idx_dedup
@@ -165,6 +181,16 @@ impl Database {
             CREATE TABLE IF NOT EXISTS sync_state (
                 source    TEXT PRIMARY KEY,
                 last_sync TEXT NOT NULL
+            );
+
+            -- Session metadata for parent tracking and code diffs
+            CREATE TABLE IF NOT EXISTS session_metas (
+                session_id            TEXT PRIMARY KEY,
+                parent_session_id    TEXT,
+                total_tokens     INTEGER NOT NULL DEFAULT 0,
+                additions      INTEGER NOT NULL DEFAULT 0,
+                deletions     INTEGER NOT NULL DEFAULT 0,
+                files_changed INTEGER NOT NULL DEFAULT 0
             );
         ",
         )?;
@@ -249,6 +275,29 @@ impl Database {
                 ],
             )?;
             inserted += n;
+        }
+        Ok(inserted)
+    }
+
+    /// Insert or update session metadata (parent tracking, code diffs).
+    /// Uses INSERT OR REPLACE to upsert on session_id primary key.
+    pub fn insert_session_metas(&self, metas: &[SessionMeta]) -> Result<usize> {
+        let mut inserted = 0;
+        for r in metas {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO session_metas
+                 (session_id, parent_session_id, total_tokens, additions, deletions, files_changed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    r.session_id,
+                    r.parent_session_id,
+                    r.total_tokens,
+                    r.additions,
+                    r.deletions,
+                    r.files_changed,
+                ],
+            )?;
+            inserted += 1;
         }
         Ok(inserted)
     }
@@ -645,8 +694,13 @@ impl Database {
                 COUNT(*) AS request_count,
                 SUM(r.cache_read_tokens) AS cache_read,
                 SUM(r.cache_write_tokens) AS cache_write,
+                COALESCE(m.parent_session_id, '') AS parent_session_id,
+                COALESCE(m.additions, 0) AS additions,
+                COALESCE(m.deletions, 0) AS deletions,
+                COALESCE(m.files_changed, 0) AS files_changed,
                 MIN(r.recorded_at) AS started_at
              FROM usage_records r
+             LEFT JOIN session_metas m ON m.session_id = r.source_session_id
              WHERE r.recorded_at >= ?1
                AND r.source_session_id IS NOT NULL
              GROUP BY r.source_session_id
@@ -664,7 +718,11 @@ impl Database {
                 request_count: row.get(7)?,
                 cache_read_tokens: row.get(8)?,
                 cache_write_tokens: row.get(9)?,
-                started_at: row.get(10)?,
+                parent_session_id: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                additions: row.get(11)?,
+                deletions: row.get(12)?,
+                files_changed: row.get(13)?,
+                started_at: row.get(14)?,
             })
         })?;
         Ok(rows

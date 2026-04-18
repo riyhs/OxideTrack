@@ -656,7 +656,11 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
         "Cost",
         "Duration",
         "Models",
+        "Parent",
         "Cache",
+        "Adds",
+        "Dels",
+        "Files",
         "Reqs",
         "Started",
     ])
@@ -695,6 +699,18 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
                 "—".to_string()
             };
 
+            // Parent session (show "✓" if has parent)
+            let parent_display = if s.parent_session_id.is_empty() {
+                "—".to_string()
+            } else {
+                "✓".to_string()
+            };
+
+            // Code diff summary display
+            let adds = if s.additions > 0 { format!("+{}", s.additions) } else { "—".to_string() };
+            let dels = if s.deletions > 0 { format!("-{}", s.deletions) } else { "—".to_string() };
+            let files = if s.files_changed > 0 { s.files_changed.to_string() } else { "—".to_string() };
+
             Row::new(vec![
                 Cell::from(short_id).style(Style::default().fg(C_DIM)),
                 Cell::from(project).style(Style::default().fg(C_HEAD)),
@@ -707,7 +723,11 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
                 Cell::from(fmt_cost(s.cost_usd)).style(Style::default().fg(C_WARN)),
                 Cell::from(fmt_duration(s.duration_secs)).style(Style::default().fg(C_DIM)),
                 Cell::from(s.model_count.to_string()).style(Style::default().fg(C_DIM)),
+                Cell::from(parent_display).style(Style::default().fg(C_DIM)),
                 Cell::from(cache_display).style(Style::default().fg(C_DIM)),
+                Cell::from(adds).style(Style::default().fg(C_GOOD)),
+                Cell::from(dels).style(Style::default().fg(C_ACCENT)),
+                Cell::from(files).style(Style::default().fg(C_DIM)),
                 Cell::from(s.request_count.to_string()).style(Style::default().fg(C_DIM)),
                 Cell::from(started).style(Style::default().fg(C_DIM)),
             ])
@@ -715,12 +735,20 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
         .collect();
 
     let widths = [
-        Constraint::Percentage(8),  // Session ID
-        Constraint::Percentage(15), // Project
-        Constraint::Percentage(16), // Model (expanded for multi-model)
-        Constraint::Percentage(7),  // Tokens
-        Constraint::Percentage(8),  // Cost
-        Constraint::Percentage(8),  // Duration
+        Constraint::Percentage(6),  // Session ID
+        Constraint::Percentage(12), // Project
+        Constraint::Percentage(14), // Model
+        Constraint::Percentage(6),  // Tokens
+        Constraint::Percentage(6),  // Cost
+        Constraint::Percentage(6), // Duration
+        Constraint::Percentage(5), // Models
+        Constraint::Percentage(6), // Parent
+        Constraint::Percentage(9), // Cache
+        Constraint::Percentage(7), // Adds
+        Constraint::Percentage(7), // Dels
+        Constraint::Percentage(5), // Files
+        Constraint::Percentage(4), // Reqs
+        Constraint::Percentage(8), // Started
         Constraint::Percentage(6),  // Models
         Constraint::Percentage(13), // Cache
         Constraint::Percentage(5),  // Reqs

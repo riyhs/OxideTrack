@@ -32,10 +32,11 @@
 use anyhow::{Context, Result};
 use chrono::DateTime;
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 
 use super::{normalise_provider, RecordBuilder};
 use crate::config::Config;
-use crate::db::Database;
+use crate::db::{Database, SessionMeta};
 
 pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let src_path = locate_db(cfg)?;
@@ -45,7 +46,7 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     let last_sync = db.get_last_sync("opencode")?.unwrap_or_default();
 
     // ── Try the "standard" schema first ───────────────────────────────────────
-    let records = match read_standard_schema(&src, &last_sync, cfg) {
+    let (records, metas) = match read_standard_schema(&src, &last_sync, cfg) {
         Ok(r) => r,
         Err(e) => {
             // Fallback: try alternate column names seen in some builds
@@ -67,6 +68,7 @@ pub fn sync(cfg: &Config, db: &Database) -> Result<usize> {
     };
 
     let inserted = db.insert_records(&records)?;
+    db.insert_session_metas(&metas)?;
     db.update_sync_state("opencode")?;
     Ok(inserted)
 }
@@ -108,7 +110,7 @@ fn read_standard_schema(
     conn: &Connection,
     since: &str,
     cfg: &Config,
-) -> Result<Vec<crate::db::UsageRecord>> {
+) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>)> {
     let builder = RecordBuilder { source: "opencode" };
 
     // Convert RFC 3339 last_sync to Unix ms for integer comparison.
@@ -121,7 +123,7 @@ fn read_standard_schema(
             .unwrap_or(0)
     };
 
-    let mut stmt = conn.prepare(
+let mut stmt = conn.prepare(
         "SELECT
              m.id,
              m.session_id,
@@ -131,15 +133,20 @@ fn read_standard_schema(
              COALESCE(json_extract(m.data, '$.tokens.output'), 0)    AS output_tokens,
              COALESCE(json_extract(m.data, '$.tokens.cacheRead'), 0) AS cache_read,
              COALESCE(json_extract(m.data, '$.tokens.cacheWrite'), 0) AS cache_write,
+             COALESCE(json_extract(m.data, '$.tokens.total'), 0)    AS total_tokens,
              m.time_created,
-             COALESCE(json_extract(m.data, '$.path.cwd'), s.directory) AS cwd
-         FROM message m
-         LEFT JOIN session s ON s.id = m.session_id
-         WHERE json_extract(m.data, '$.role') = 'assistant'
-           AND (COALESCE(json_extract(m.data, '$.tokens.input'), 0) > 0
-             OR COALESCE(json_extract(m.data, '$.tokens.output'), 0) > 0)
-           AND m.time_created > ?1
-         ORDER BY m.time_created ASC",
+             COALESCE(json_extract(m.data, '$.path.cwd'), s.directory) AS cwd,
+             s.parent_id,
+             COALESCE(s.summary_additions, 0) AS additions,
+             COALESCE(s.summary_deletions, 0) AS deletions,
+             COALESCE(s.summary_files, 0) AS files_changed
+           FROM message m
+           LEFT JOIN session s ON s.id = m.session_id
+           WHERE json_extract(m.data, '$.role') = 'assistant'
+             AND (COALESCE(json_extract(m.data, '$.tokens.input'), 0) > 0
+               OR COALESCE(json_extract(m.data, '$.tokens.output'), 0) > 0)
+             AND m.time_created > ?1
+           ORDER BY m.time_created ASC",
     )?;
 
     let rows = stmt.query_map(params![since_ms], |row| {
@@ -152,12 +159,19 @@ fn read_standard_schema(
             row.get::<_, i64>(5)?,            // output_tokens
             row.get::<_, i64>(6)?,            // cache_read_tokens
             row.get::<_, i64>(7)?,            // cache_write_tokens
-            row.get::<_, i64>(8)?,            // time_created (Unix ms)
-            row.get::<_, Option<String>>(9)?, // cwd
+            row.get::<_, i64>(8)?,            // total_tokens
+            row.get::<_, i64>(9)?,            // time_created (Unix ms)
+            row.get::<_, Option<String>>(10)?, // cwd
+            row.get::<_, Option<String>>(11)?, // parent_id
+            row.get::<_, i64>(12)?,           // additions
+            row.get::<_, i64>(13)?,           // deletions
+            row.get::<_, i64>(14)?,           // files_changed
         ))
     })?;
 
     let mut records = Vec::new();
+    let mut session_metas: HashMap<String, SessionMeta> = HashMap::new();
+
     for row in rows.filter_map(|r| r.ok()) {
         let (
             msg_id,
@@ -168,9 +182,28 @@ fn read_standard_schema(
             output,
             cache_read,
             cache_write,
+            total_tokens,
             time_ms,
             cwd,
+            parent_id,
+            additions,
+            deletions,
+            files_changed,
         ) = row;
+
+        // Track session metadata (code diff summary) - accumulate per session
+        let entry = session_metas.entry(session_id.clone()).or_insert(SessionMeta {
+            session_id: session_id.clone(),
+            parent_session_id: parent_id.clone(),
+            total_tokens: 0,
+            additions: 0,
+            deletions: 0,
+            files_changed: 0,
+        });
+        entry.total_tokens += total_tokens;
+        entry.additions += additions;
+        entry.deletions += deletions;
+        entry.files_changed = entry.files_changed.max(files_changed);
 
         let model = model_opt.unwrap_or_default();
         let raw_provider = provider_opt.unwrap_or_default();
@@ -206,7 +239,9 @@ fn read_standard_schema(
         record.cache_write_tokens = cache_write;
         records.push(record);
     }
-    Ok(records)
+
+    let metas: Vec<SessionMeta> = session_metas.into_values().collect();
+    Ok((records, metas))
 }
 
 // ── Flat-column fallback (older OpenCode builds) ──────────────────────────────
@@ -215,7 +250,7 @@ fn read_alternate_schema(
     conn: &Connection,
     since: &str,
     cfg: &Config,
-) -> Result<Vec<crate::db::UsageRecord>> {
+) -> Result<(Vec<crate::db::UsageRecord>, Vec<SessionMeta>)> {
     let builder = RecordBuilder { source: "opencode" };
 
     // Older builds stored columns directly on the message table
@@ -229,7 +264,7 @@ fn read_alternate_schema(
              COALESCE(m.output_tokens, 0),
              m.created_at,
              s.path
-         FROM message m
+          FROM message m
          LEFT JOIN session s ON s.id = m.session_id
          WHERE m.role = 'assistant'
            AND (m.input_tokens > 0 OR m.output_tokens > 0)
@@ -237,15 +272,6 @@ fn read_alternate_schema(
          ORDER BY m.created_at ASC",
     )?;
 
-    map_rows(&mut stmt, since, cfg, &builder)
-}
-
-fn map_rows(
-    stmt: &mut rusqlite::Statement,
-    since: &str,
-    cfg: &Config,
-    builder: &RecordBuilder,
-) -> Result<Vec<crate::db::UsageRecord>> {
     let rows = stmt.query_map(params![since], |row| {
         Ok((
             row.get::<_, String>(0)?,         // message id
@@ -263,7 +289,6 @@ fn map_rows(
     for row in rows.filter_map(|r| r.ok()) {
         let (msg_id, session_id, model, raw_provider, input, output, ts, cwd) = row;
 
-        // Provider can come from provider_id field OR be embedded in model name
         let provider = if raw_provider.is_empty() {
             infer_provider_from_model(&model)
         } else {
@@ -281,14 +306,14 @@ fn map_rows(
             input,
             output,
             cost,
-            // Use message id as dedup key so re-syncs don't double-count
             format!("opencode:{}", msg_id),
             &ts,
         );
         record.source_session_id = Some(session_id);
         records.push(record);
     }
-    Ok(records)
+    // No session metadata available in alternate schema
+    Ok((records, Vec::new()))
 }
 
 fn infer_provider_from_model(model: &str) -> String {
