@@ -42,7 +42,7 @@ pub struct App {
     pub hourly: Vec<HourlyBucket>,
 
     // Settings tab state
-    /// Currently selected settings item index (0-3)
+    /// Currently selected settings item index (0-4)
     pub settings_selected: usize,
     /// Whether we're in editing mode for a text field
     pub settings_editing: bool,
@@ -141,9 +141,13 @@ impl App {
         self.providers = db.by_provider(days).unwrap_or_default();
         self.projects = db.by_project(days).unwrap_or_default();
         self.sources = db.by_source(days).unwrap_or_default();
-        self.daily = db.daily_usage(days).unwrap_or_default();
+        self.daily = db
+            .daily_usage(days, self.config.timezone_offset_hours)
+            .unwrap_or_default();
         self.sessions = db.by_session(days).unwrap_or_default();
-        self.hourly = db.hourly_usage(days).unwrap_or_default();
+        self.hourly = db
+            .hourly_usage(days, self.config.timezone_offset_hours)
+            .unwrap_or_default();
 
         // Reset table scroll on reload
         self.table_state.select(Some(0));
@@ -222,8 +226,8 @@ impl App {
     // ── Settings ──────────────────────────────────────────────────────────────
 
     /// Total number of navigable settings items:
-    /// 0 = OpenCode sync toggle, 1 = Report path, 2 = Reset DB, 3 = Price override.
-    pub const SETTINGS_COUNT: usize = 4;
+    /// 0 = OpenCode sync toggle, 1 = Report path, 2 = Timezone, 3 = Reset DB, 4 = Price override.
+    pub const SETTINGS_COUNT: usize = 5;
 
     /// Toggle a boolean setting at the current index.
     pub fn settings_toggle(&mut self) {
@@ -243,7 +247,16 @@ impl App {
                 self.settings_editing = true;
                 true
             }
-            3 => {
+            2 => {
+                self.settings_edit_buffer = self
+                    .config
+                    .timezone_offset_hours
+                    .map(|h| h.to_string())
+                    .unwrap_or_else(|| "local".to_string());
+                self.settings_editing = true;
+                true
+            }
+            4 => {
                 self.settings_edit_buffer = String::new();
                 self.settings_editing = true;
                 true
@@ -269,7 +282,26 @@ impl App {
                 self.config.export_path = if val.is_empty() { None } else { Some(val) };
                 self.settings_dirty = true;
             }
-            3 => {
+            2 => {
+                // Parse timezone offset: "local" or integer hours
+                if val.eq_ignore_ascii_case("local") {
+                    self.config.timezone_offset_hours = None;
+                    self.settings_dirty = true;
+                } else if let Ok(offset) = val.parse::<i32>() {
+                    if !(-12..=14).contains(&offset) {
+                        self.settings_editing = false;
+                        self.settings_edit_buffer.clear();
+                        return Some("Offset must be between -12 and +14 (or 'local')");
+                    }
+                    self.config.timezone_offset_hours = Some(offset);
+                    self.settings_dirty = true;
+                } else {
+                    self.settings_editing = false;
+                    self.settings_edit_buffer.clear();
+                    return Some("Enter hours (-12 to +14) or 'local'");
+                }
+            }
+            4 => {
                 // Execute pending delete confirmation (triggered by Enter when not editing)
                 if let Some(model_name) = self.settings_delete_price_pending.take() {
                     self.config.remove_price_override(&model_name);

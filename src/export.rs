@@ -18,7 +18,7 @@ pub struct Report {
 }
 
 pub fn build_report(db: &Database, cfg: &Config, days: i64) -> Result<Report> {
-    let daily = db.daily_usage(days)?;
+    let daily = db.daily_usage(days, cfg.timezone_offset_hours)?;
     let mut models = db.by_model(days)?;
     // Populate input_cost_usd / output_cost_usd using current pricing (same
     // logic as App::reload so HTML export shows correct per-direction costs).

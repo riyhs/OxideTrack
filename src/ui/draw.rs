@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
@@ -494,16 +494,8 @@ fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
         ])
         .split(area);
 
-    // UTC offset label, e.g. "UTC+5", "UTC-8", "UTC"
-    let offset_secs = Local::now().offset().local_minus_utc();
-    let offset_hours = offset_secs / 3600;
-    let tz_label = if offset_hours == 0 {
-        "UTC".to_string()
-    } else if offset_hours > 0 {
-        format!("UTC+{}", offset_hours)
-    } else {
-        format!("UTC{}", offset_hours)
-    };
+    // Use configured timezone or system local time
+    let tz_label = app.config.timezone_label();
 
     // ── Token sparkline ───────────────────────────────────────────────────────
     let token_data: Vec<u64> = app.daily.iter().map(|d| d.total_tokens as u64).collect();
@@ -574,27 +566,82 @@ fn draw_timeline(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Return (first, mid, last) MM-DD labels from a daily usage slice.
+/// Return (first, mid, last) DD/MM labels from a daily usage slice.
 fn daily_axis_dates(daily: &[crate::db::DailyUsage]) -> (String, String, String) {
     if daily.is_empty() {
         return (String::new(), String::new(), String::new());
     }
-    let first = date_to_mmdd(&daily[0].date).to_string();
-    let last = date_to_mmdd(&daily[daily.len() - 1].date).to_string();
+    let first = date_to_ddmm(&daily[0].date);
+    let last = date_to_ddmm(&daily[daily.len() - 1].date);
     let mid = if daily.len() > 1 {
-        date_to_mmdd(&daily[daily.len() / 2].date).to_string()
+        date_to_ddmm(&daily[daily.len() / 2].date)
     } else {
         first.clone()
     };
     (first, mid, last)
 }
 
-/// Extract "MM-DD" from a "YYYY-MM-DD" string (falls back to the full string).
-fn date_to_mmdd(date: &str) -> &str {
+/// Extract "DD/MM" from a "YYYY-MM-DD" string for DD/MM/YYYY date format.
+fn date_to_ddmm(date: &str) -> String {
     if date.len() >= 10 {
-        &date[5..10]
+        format!("{}/{}", &date[8..10], &date[5..7])
     } else {
-        date
+        date.to_string()
+    }
+}
+
+/// Format a RFC 3339 timestamp string to "DD/MM HH:MM" using the configured timezone.
+/// Returns the formatted string or falls back to original if parsing fails.
+fn format_timestamp_local(timestamp: &str, tz_offset_hours: Option<i32>) -> String {
+    // Try to parse RFC 3339 timestamp
+    if let Ok(dt_utc) = DateTime::parse_from_rfc3339(timestamp) {
+        if let Some(hours) = tz_offset_hours {
+            let offset = FixedOffset::east_opt(hours * 3600)
+                .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+            dt_utc
+                .with_timezone(&offset)
+                .format("%d/%m %H:%M")
+                .to_string()
+        } else {
+            dt_utc
+                .with_timezone(&chrono::Local)
+                .format("%d/%m %H:%M")
+                .to_string()
+        }
+    } else if timestamp.len() >= 16 {
+        // Fallback: try to parse as "YYYY-MM-DDTHH:MM" without timezone
+        if let Ok(naive) = NaiveDateTime::parse_from_str(&timestamp[..16], "%Y-%m-%dT%H:%M") {
+            if let Some(hours) = tz_offset_hours {
+                let offset = FixedOffset::east_opt(hours * 3600)
+                    .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+                if let Some(dt) = offset.from_local_datetime(&naive).earliest() {
+                    dt.format("%d/%m %H:%M").to_string()
+                } else {
+                    manual_date_parse(timestamp)
+                }
+            } else {
+                naive.format("%d/%m %H:%M").to_string()
+            }
+        } else {
+            manual_date_parse(timestamp)
+        }
+    } else {
+        timestamp.to_string()
+    }
+}
+
+/// Manual parse fallback for dates that don't match expected format.
+fn manual_date_parse(timestamp: &str) -> String {
+    if timestamp.len() >= 16 {
+        format!(
+            "{}/{}/{} {}",
+            &timestamp[8..10],
+            &timestamp[5..7],
+            &timestamp[0..4],
+            &timestamp[11..16]
+        )
+    } else {
+        timestamp.to_string()
     }
 }
 
@@ -608,6 +655,8 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
         "Tokens",
         "Cost",
         "Duration",
+        "Models",
+        "Cache",
         "Reqs",
         "Started",
     ])
@@ -618,31 +667,47 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
         .sessions
         .iter()
         .map(|s| {
-            // Show only the last 8 chars of the session ID for brevity
             let short_id = if s.source_session_id.len() > 8 {
                 s.source_session_id[s.source_session_id.len() - 8..].to_string()
             } else {
                 s.source_session_id.clone()
             };
 
-            // Format started_at as "MM-DD HH:MM"
-            let started = if s.started_at.len() >= 16 {
-                // "YYYY-MM-DDTHH:MM" → "MM-DD HH:MM"
-                let no_tz = &s.started_at[..16]; // "YYYY-MM-DDTHH:MM"
-                format!("{} {}", &no_tz[5..10], &no_tz[11..16])
-            } else {
-                s.started_at.clone()
-            };
+            let started = format_timestamp_local(&s.started_at, app.config.timezone_offset_hours);
 
             let project = s.project.clone().unwrap_or_else(|| "Unknown".to_string());
+
+            // Multi-model indicator
+            let model_display = if s.model_count > 1 {
+                format!("{} (×{})", s.primary_model, s.model_count)
+            } else {
+                s.primary_model.clone()
+            };
+
+            // Cache display
+            let cache_display = if s.cache_read_tokens > 0 || s.cache_write_tokens > 0 {
+                format!(
+                    "R:{} W:{}",
+                    fmt_tokens(s.cache_read_tokens),
+                    fmt_tokens(s.cache_write_tokens)
+                )
+            } else {
+                "—".to_string()
+            };
 
             Row::new(vec![
                 Cell::from(short_id).style(Style::default().fg(C_DIM)),
                 Cell::from(project).style(Style::default().fg(C_HEAD)),
-                Cell::from(s.primary_model.clone()).style(Style::default().fg(C_DIM)),
+                Cell::from(model_display).style(if s.model_count > 1 {
+                    Style::default().fg(C_WARN)
+                } else {
+                    Style::default().fg(C_DIM)
+                }),
                 Cell::from(fmt_tokens(s.total_tokens)).style(Style::default().fg(C_GOOD)),
                 Cell::from(fmt_cost(s.cost_usd)).style(Style::default().fg(C_WARN)),
                 Cell::from(fmt_duration(s.duration_secs)).style(Style::default().fg(C_DIM)),
+                Cell::from(s.model_count.to_string()).style(Style::default().fg(C_DIM)),
+                Cell::from(cache_display).style(Style::default().fg(C_DIM)),
                 Cell::from(s.request_count.to_string()).style(Style::default().fg(C_DIM)),
                 Cell::from(started).style(Style::default().fg(C_DIM)),
             ])
@@ -650,14 +715,16 @@ fn draw_sessions(frame: &mut Frame, app: &App, area: Rect) {
         .collect();
 
     let widths = [
-        Constraint::Percentage(10), // Session ID (short)
-        Constraint::Percentage(18), // Project
-        Constraint::Percentage(20), // Model
-        Constraint::Percentage(8),  // Tokens
-        Constraint::Percentage(9),  // Cost
-        Constraint::Percentage(9),  // Duration
-        Constraint::Percentage(6),  // Reqs
-        Constraint::Percentage(13), // Started
+        Constraint::Percentage(8),  // Session ID
+        Constraint::Percentage(15), // Project
+        Constraint::Percentage(16), // Model (expanded for multi-model)
+        Constraint::Percentage(7),  // Tokens
+        Constraint::Percentage(8),  // Cost
+        Constraint::Percentage(8),  // Duration
+        Constraint::Percentage(6),  // Models
+        Constraint::Percentage(13), // Cache
+        Constraint::Percentage(5),  // Reqs
+        Constraint::Percentage(11), // Started
     ];
 
     let title = format!(" Sessions — {} ", app.current_range_label());
@@ -708,6 +775,13 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
         "[ Enter ]".to_string()
     };
 
+    let tz_value = match app.config.timezone_offset_hours {
+        None => "local".to_string(),
+        Some(0) => "UTC".to_string(),
+        Some(h) if h > 0 => format!("UTC+{}", h),
+        Some(h) => format!("UTC{}", h),
+    };
+
     let navigable: Vec<SettingsItem> = vec![
         SettingsItem {
             label: "OpenCode sync".to_string(),
@@ -726,6 +800,11 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
                 .clone()
                 .unwrap_or_else(|| "(default)".to_string()),
             desc: "Enter to edit HTML export path",
+        },
+        SettingsItem {
+            label: "Timezone".to_string(),
+            value: tz_value,
+            desc: "Enter hours (-12 to +14) or 'local'",
         },
         SettingsItem {
             label: "Reset DB".to_string(),
@@ -782,8 +861,8 @@ fn draw_settings_list(frame: &mut Frame, app: &App, area: Rect) {
 
             let value_style = if is_editing {
                 Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 72))
-            } else if (app.settings_reset_pending && i == 2)
-                || (app.settings_delete_price_pending.is_some() && i == 3)
+            } else if (app.settings_reset_pending && i == 3)
+                || (app.settings_delete_price_pending.is_some() && i == 4)
             {
                 Style::default().fg(Color::Red).bold()
             } else if item.value.contains("ON") {

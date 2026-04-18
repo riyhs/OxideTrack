@@ -12,17 +12,21 @@ Displays a Ratatui dashboard with HTML export. Pricing fetched live from models.
 
 ## State
 
-**Status:** Feature-complete — v0.2.2 + Timeline axis fix; 34 tests passing, clippy clean
+**Status:** v0.2.4 - Timezone setting, Session detail enhancements, UI responsiveness fix
 **Branch:** main | **Worktree:** ./
-**Last completed (2026-04-04 session 4):**
+**Last completed (2026-04-15):**
 
-- Timeline sparkline axis label positioning corrected:
-    - `daily_usage()` pre-fills the full date range with zeros so n_bars == days and sparkline fills proportionally
-    - `format_axis_labels()` takes `n_bars` param; labels positioned at actual bar columns (`1 + bar_index`)
-    - `format_hourly_axis_labels()` rewritten; labels at exact bar cols: 0h→1, 6h→7, 12h→13, 18h→19, 23h→24
-- Timezone: `date(recorded_at, 'localtime')` and `strftime('%H', recorded_at, 'localtime')` for local wall-clock times
-- UTC offset label appended to all three Timeline chart titles (e.g. "UTC+7", "UTC-5", "UTC")
-- `test_daily_usage` updated to assert `daily.len() == 365` and check `daily.last().total_tokens`
+- **UI responsiveness fix**: Draw frame immediately after pressing 's' to show "Syncing..." status
+- **Timezone setting**: Added configurable timezone offset in Settings tab (-12 to +14 hours or "local")
+  - `Config::timezone_offset_hours` stores the offset
+  - `Config::timezone_label()` returns display string (e.g. "UTC+7")
+  - `daily_usage()` and `hourly_usage()` now accept optional timezone offset
+  - Timeline charts use configured timezone for date/hour grouping
+- **Session detail enhancements**:
+  - Added `model_count` column to detect multi-model sessions
+  - Added `cache_read_tokens` and `cache_write_tokens` to SessionRow
+  - Sessions tab now shows Models count and Cache usage (R:read W:write)
+  - Multi-model sessions are highlighted with yellow color and "(×N)" suffix
 
 **Next:** Budget alerts, Zed sync (once Zed exposes token counts)
 

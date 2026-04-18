@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{Duration, Local, NaiveDate, Utc};
+use chrono::{Duration, FixedOffset, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -57,11 +57,14 @@ pub struct SessionRow {
     pub source_session_id: String,
     pub project: Option<String>,
     pub primary_model: String,
+    pub model_count: i64,
     pub total_tokens: i64,
     pub cost_usd: f64,
     /// Duration in seconds (max(recorded_at) - min(recorded_at) per session).
     pub duration_secs: i64,
     pub request_count: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
     /// Earliest message timestamp (RFC 3339 or "YYYY-MM-DDTHH:MM:SS").
     pub started_at: String,
 }
@@ -507,18 +510,41 @@ impl Database {
             .collect())
     }
 
-    pub fn daily_usage(&self, days: i64) -> Result<Vec<DailyUsage>> {
+    pub fn daily_usage(&self, days: i64, tz_offset_hours: Option<i32>) -> Result<Vec<DailyUsage>> {
         let since = Self::since(days);
-        // Use 'localtime' modifier so dates match the user's wall-clock day.
-        let mut stmt = self.conn.prepare(
-            "SELECT date(recorded_at, 'localtime') as day,
+
+        // Build timezone modifier for SQLite
+        // recorded_at is stored as UTC RFC3339, we need to convert to display timezone
+        let tz_modifier = match tz_offset_hours {
+            None => "'localtime'".to_string(), // Use system local time
+            Some(0) => String::new(),          // UTC - no offset needed
+            Some(h) if h > 0 => format!("'+{} hours'", h),
+            Some(h) => format!("'{} hours'", h), // negative
+        };
+
+        let sql = if tz_modifier.is_empty() {
+            "SELECT date(recorded_at) as day,
+                SUM(input_tokens + output_tokens),
+                SUM(cost_usd)
+             FROM usage_records
+             WHERE recorded_at >= ?1
+             GROUP BY day
+             ORDER BY day ASC"
+                .to_string()
+        } else {
+            format!(
+                "SELECT date(recorded_at, {}) as day,
                 SUM(input_tokens + output_tokens),
                 SUM(cost_usd)
              FROM usage_records
              WHERE recorded_at >= ?1
              GROUP BY day
              ORDER BY day ASC",
-        )?;
+                tz_modifier
+            )
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
         let found: std::collections::HashMap<String, (i64, f64)> = stmt
             .query_map(params![since], |row| {
                 Ok((
@@ -536,12 +562,20 @@ impl Database {
             })
             .collect();
 
-        // Pre-fill every day in the range (local time) so that n_bars == days and
+        // Pre-fill every day in the range so that n_bars == days and
         // the sparkline bars span the full chart width proportionally.
-        let today_local = Local::now().date_naive();
+        // Use the configured timezone to determine "today"
+        let today_display = if let Some(offset_hours) = tz_offset_hours {
+            let now_utc = Utc::now();
+            let offset = FixedOffset::east_opt(offset_hours * 3600).unwrap();
+            now_utc.with_timezone(&offset).date_naive()
+        } else {
+            Local::now().date_naive()
+        };
+
         let mut result = Vec::with_capacity(days as usize);
         for offset in (0..days).rev() {
-            let date: NaiveDate = today_local - Duration::days(offset);
+            let date: NaiveDate = today_display - Duration::days(offset);
             let key = date.format("%Y-%m-%d").to_string();
             let (total_tokens, cost_usd) = found.get(&key).copied().unwrap_or((0, 0.0));
             result.push(DailyUsage {
@@ -598,6 +632,7 @@ impl Database {
                  GROUP BY r2.model
                  ORDER BY SUM(r2.input_tokens + r2.output_tokens) DESC
                  LIMIT 1) AS primary_model,
+                COUNT(DISTINCT r.model) AS model_count,
                 SUM(r.input_tokens + r.output_tokens) AS total_tokens,
                 SUM(r.cost_usd) AS cost_usd,
                 CAST(
@@ -608,6 +643,8 @@ impl Database {
                     ) AS INTEGER
                 ) AS duration_secs,
                 COUNT(*) AS request_count,
+                SUM(r.cache_read_tokens) AS cache_read,
+                SUM(r.cache_write_tokens) AS cache_write,
                 MIN(r.recorded_at) AS started_at
              FROM usage_records r
              WHERE r.recorded_at >= ?1
@@ -620,11 +657,14 @@ impl Database {
                 source_session_id: row.get(0)?,
                 project: row.get(1)?,
                 primary_model: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                total_tokens: row.get(3)?,
-                cost_usd: row.get(4)?,
-                duration_secs: row.get(5)?,
-                request_count: row.get(6)?,
-                started_at: row.get(7)?,
+                model_count: row.get(3)?,
+                total_tokens: row.get(4)?,
+                cost_usd: row.get(5)?,
+                duration_secs: row.get(6)?,
+                request_count: row.get(7)?,
+                cache_read_tokens: row.get(8)?,
+                cache_write_tokens: row.get(9)?,
+                started_at: row.get(10)?,
             })
         })?;
         Ok(rows
@@ -640,17 +680,42 @@ impl Database {
 
     /// Aggregate total tokens by hour-of-day (0–23) for the given period.
     /// Returns a vec of 24 entries (one per hour), even if some hours are zero.
-    pub fn hourly_usage(&self, days: i64) -> Result<Vec<HourlyBucket>> {
+    pub fn hourly_usage(
+        &self,
+        days: i64,
+        tz_offset_hours: Option<i32>,
+    ) -> Result<Vec<HourlyBucket>> {
         let since = Self::since(days);
-        // Use 'localtime' modifier so hours match the user's wall-clock time.
-        let mut stmt = self.conn.prepare(
-            "SELECT CAST(strftime('%H', recorded_at, 'localtime') AS INTEGER) AS hour,
+
+        // Build timezone modifier for SQLite
+        let tz_modifier = match tz_offset_hours {
+            None => "'localtime'".to_string(),
+            Some(0) => String::new(),
+            Some(h) if h > 0 => format!("'+{} hours'", h),
+            Some(h) => format!("'{} hours'", h),
+        };
+
+        let sql = if tz_modifier.is_empty() {
+            "SELECT CAST(strftime('%H', recorded_at) AS INTEGER) AS hour,
+                SUM(input_tokens + output_tokens)
+             FROM usage_records
+             WHERE recorded_at >= ?1
+             GROUP BY hour
+             ORDER BY hour ASC"
+                .to_string()
+        } else {
+            format!(
+                "SELECT CAST(strftime('%H', recorded_at, {}) AS INTEGER) AS hour,
                 SUM(input_tokens + output_tokens)
              FROM usage_records
              WHERE recorded_at >= ?1
              GROUP BY hour
              ORDER BY hour ASC",
-        )?;
+                tz_modifier
+            )
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
         let found: Vec<(u8, i64)> = stmt
             .query_map(params![since], |row| {
                 Ok((row.get::<_, i64>(0)? as u8, row.get(1)?))
@@ -805,7 +870,7 @@ mod tests {
         let db = test_db();
         let records = vec![sample_record("s1", "claude-sonnet-4", 100, 200)];
         db.insert_records(&records).unwrap();
-        let daily = db.daily_usage(365).unwrap();
+        let daily = db.daily_usage(365, None).unwrap();
         // Pre-fill ensures exactly `days` entries; today's record is the last one.
         assert_eq!(daily.len(), 365);
         assert_eq!(daily.last().unwrap().total_tokens, 300);

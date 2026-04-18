@@ -28,6 +28,11 @@ pub struct Config {
     #[serde(default = "default_export_path")]
     pub export_path: Option<String>,
 
+    /// Timezone offset in hours from UTC (e.g. 7 for UTC+7, -5 for UTC-5).
+    /// Special values: None = use system local time, 0 = UTC
+    #[serde(default)]
+    pub timezone_offset_hours: Option<i32>,
+
     /// Effective (merged) pricing table: models.dev cache with `pricing`
     /// overrides applied on top.
     /// Not persisted to config.toml -- populated at load time.
@@ -212,6 +217,16 @@ impl Config {
     pub fn calc_cost(&self, model: &str, input: i64, output: i64) -> f64 {
         let [in_price, out_price] = self.model_pricing(model);
         (input as f64 / 1_000_000.0) * in_price + (output as f64 / 1_000_000.0) * out_price
+    }
+
+    /// Returns the timezone label string (e.g. "UTC+7", "UTC-5", "UTC", or "Local").
+    pub fn timezone_label(&self) -> String {
+        match self.timezone_offset_hours {
+            None => "Local".to_string(),
+            Some(0) => "UTC".to_string(),
+            Some(n) if n > 0 => format!("UTC+{}", n),
+            Some(n) => format!("UTC{}", n),
+        }
     }
 }
 

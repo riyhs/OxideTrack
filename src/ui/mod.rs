@@ -110,7 +110,7 @@ async fn event_loop(
             if key.kind != KeyEventKind::Press {
                 continue;
             }
-            handle_key(app, key, Arc::clone(&db)).await?;
+            handle_key(app, key, Arc::clone(&db), terminal).await?;
         }
 
         if app.should_quit {
@@ -120,7 +120,12 @@ async fn event_loop(
     Ok(())
 }
 
-async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> Result<()> {
+async fn handle_key(
+    app: &mut App,
+    key: KeyEvent,
+    db: Arc<Mutex<Database>>,
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+) -> Result<()> {
     // Ctrl-C always quits
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.should_quit = true;
@@ -195,7 +200,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             }
             KeyCode::Enter => {
                 match app.settings_selected {
-                    2 => {
+                    3 => {
                         // Reset DB — two-step confirmation
                         if app.settings_reset_pending {
                             // Second Enter: execute
@@ -222,7 +227,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                         }
                     }
                     _ => {
-                        if app.settings_delete_price_pending.is_some() && app.settings_selected == 3
+                        if app.settings_delete_price_pending.is_some() && app.settings_selected == 4
                         {
                             if let Some(err) = app.settings_confirm_edit() {
                                 app.status = format!("Error: {}", err);
@@ -230,8 +235,10 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
                                 app.status = "Override deleted (press w to save)".into();
                             }
                         } else if app.settings_start_edit() {
-                            let hint = if app.settings_selected == 3 {
+                            let hint = if app.settings_selected == 4 {
                                 "Format: model:in$/1M:out$/1M  |  delete:model  Enter=confirm  Esc=cancel"
+                            } else if app.settings_selected == 2 {
+                                "Enter hours (-12 to +14) or 'local', Enter=confirm  Esc=cancel"
                             } else {
                                 "Editing... Enter=confirm  Esc=cancel"
                             };
@@ -278,6 +285,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             KeyCode::Char('7') => {} // already on settings
             KeyCode::Char('s') => {
                 app.status = "Syncing...".into();
+                terminal.draw(|frame| draw::render(frame, app)).ok();
                 let cfg = app.config.clone();
                 let db_arc = Arc::clone(&db);
                 let result = tokio::task::spawn_blocking(move || {
@@ -298,7 +306,7 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
             }
             KeyCode::Char('?') => {
                 app.status =
-                    "Settings: j/k nav  Space toggle  Enter edit/action  w save  q quit".into();
+                    "Settings: j/k nav  Space toggle  Enter=edit/action  w save  q quit".into();
             }
             _ => {}
         }
@@ -360,6 +368,8 @@ async fn handle_key(app: &mut App, key: KeyEvent, db: Arc<Mutex<Database>>) -> R
         // Sync
         KeyCode::Char('s') => {
             app.status = "Syncing...".into();
+            // Draw the "Syncing..." status immediately before blocking
+            terminal.draw(|frame| draw::render(frame, app)).ok();
             let cfg = app.config.clone();
             let db_arc = Arc::clone(&db);
             // Run sync in a blocking thread so the UI stays responsive
